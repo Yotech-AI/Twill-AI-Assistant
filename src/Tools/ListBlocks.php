@@ -29,7 +29,7 @@ class ListBlocks implements Tool
 
     public function description(): Stringable|string
     {
-        return 'List the blocks available for a module (optionally one editor), including each block\'s fields (name, type, translatable), media roles, browsers and inline repeaters (their "key" is what you use under "children"). Use the exact block names and field names returned here.';
+        return 'List the blocks available for a module (optionally one editor), including each block\'s fields (name, type, translatable), media roles, browsers and inline repeaters (their "key" is what you use under "children"). A repeater is described like a block: its media_roles, browsers, repeaters and nested_editors belong to each of its items. A field\'s "options" are its only valid values: send an option\'s "value", never its label, and none with "selectable": false ("options_total" means the list was cut short). Use the exact block names and field names returned here.';
     }
 
     public function handle(Request $request): Stringable|string

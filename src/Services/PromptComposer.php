@@ -361,6 +361,9 @@ class PromptComposer
         - A block's child content goes under "children", keyed by name: a REPEATER key
           takes untyped items ({"content": {...}}), a NESTED EDITOR key takes full typed
           blocks ({"type": "...", "content": {...}}).
+        - A repeater item takes its own "medias" and "browsers", as list_blocks shows them
+          under that repeater.
+        - A field that lists "options" takes only one of those values.
         - A block may only appear where the schema's allowed list permits it.
         - Do not place the same block type twice in a row; merge that content into one
           block and structure it with headings and paragraphs inside.

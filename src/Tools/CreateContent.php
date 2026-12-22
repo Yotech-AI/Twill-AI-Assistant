@@ -39,14 +39,14 @@ The "payload" argument is a JSON object string with these sections (all optional
 The editor key and every block name above are examples taken from this site's registry — always confirm them with get_module_schema and list_blocks. Never guess one, and never add or strip a prefix.
 
 A block's "children" attaches child content, keyed by name (see the block in list_blocks):
-- INLINE REPEATERS (a "repeaters" key on the block, e.g. a list of questions on an FAQ block): each item is {"content": {...}} with NO "type".
+- INLINE REPEATERS (a "repeaters" key on the block, e.g. a list of questions on an FAQ block): each item is {"content": {...}} with NO "type". An item also takes its own "medias" and "browsers", as listed under that repeater, e.g. {"content": {...}, "medias": {"<media role>": [55]}}.
 - NESTED BLOCK EDITORS (a "nested_editors" key): each item is a FULL block {"type": "...", "content": {...}, "children": {...}}, where "type" must be one of that editor's allowed_blocks. These nest as deep as the blocks allow.
 Putting a block in the wrong editor (top-level or nested) is rejected — a block can only go where its editor's allowed list permits.
 
 Nested-editor shape, using the names list_blocks returns for the block you are filling:
 "children": {"<nested_editor name>": [{"type": "<one of its allowed_blocks>", "content": {...}, "children": {...}}]}
 
-A block may also carry its own "browsers" for internal links, e.g. a hero's "primary_page": [12], where the id comes from search_content.
+A block or repeater item may also carry its own "browsers" for internal links, e.g. a hero's "primary_page": [12], where the id comes from search_content. A field with "options" in list_blocks takes only one of those values.
 
 Translated fields and translated block fields are objects keyed by locale; in a single-language project send plain values (the schema shows translatable: false). Media ids come from search_media; relation ids from search_content. Use get_module_schema and list_blocks first so every name is exact.
 Returns the new entry's id and edit_url — share the edit_url with the user.
