@@ -3,7 +3,9 @@
 namespace TwillAi\Services;
 
 use A17\Twill\Models\Contracts\TwillModelContract;
+use A17\Twill\Models\File;
 use A17\Twill\Models\Media;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -41,12 +43,20 @@ class PayloadBuilder
     protected bool $useFreshBlockIds = false;
 
     /**
-     * The entry's stored blocks by id, on an update only, so a block the
-     * payload sends with its id can keep the locales it does not send.
+     * The entry's stored blocks by id, as get_content gives them, on an update
+     * that sends blocks: a block sent with its id keeps the locales, images,
+     * files and links it does not send.
      *
-     * @var array<int, array{type: string, child_key: ?string, content: array<string, mixed>}>
+     * @var array<int, array<string, mixed>>
      */
     protected array $storedBlocks = [];
+
+    /**
+     * The entry's own stored images, as get_content gives them, on an update.
+     *
+     * @var array<string, array<int|string, array<mixed>>>
+     */
+    protected array $storedMedias = [];
 
     /**
      * The links the entry's stored blocks have, on an update that sends
@@ -73,6 +83,7 @@ class PayloadBuilder
     public function buildForCreate(string $moduleKey, array $payload): array
     {
         $this->storedBlocks = [];
+        $this->storedMedias = [];
         $this->storedLinks = [];
         $this->updating = false;
 
@@ -113,16 +124,21 @@ class PayloadBuilder
         // (see UpdateContent's ignore list) — so a fields-only update never
         // re-validates or churns the block tree. When blocks ARE sent, send
         // the full set per editor (merged with current).
-        if (array_key_exists('blocks', $payload)) {
+        $sendsBlocks = array_key_exists('blocks', $payload);
+
+        if ($sendsBlocks) {
             $merged['blocks'] = array_merge($current['blocks'], $payload['blocks']);
         }
 
         if (array_key_exists('medias', $payload)) {
-            $merged['medias'] = array_merge($current['medias'], $payload['medias']);
+            $merged['medias'] = is_array($payload['medias'])
+                ? $this->keepUnsentRoles($payload['medias'], $current['medias'])
+                : $payload['medias'];
         }
 
-        $this->storedBlocks = $this->storedBlocksOf($entry);
-        $this->storedLinks = array_key_exists('blocks', $payload) ? $this->storedLinksOf(array_keys($this->storedBlocks)) : [];
+        $this->storedBlocks = $sendsBlocks ? $this->blocksById(array_merge(...array_values($current['blocks']))) : [];
+        $this->storedMedias = $current['medias'];
+        $this->storedLinks = $sendsBlocks ? $this->storedLinksOf(array_keys($this->storedBlocks)) : [];
         $this->updating = true;
 
         // Which locales are active is the editor's call, like publishing, so
@@ -141,15 +157,23 @@ class PayloadBuilder
      * Heavy sections (blocks, medias) the agent did NOT send on an update; the
      * repository should leave these untouched instead of wiping them.
      *
+     * The entry's own files are always among them: the agent can't send those,
+     * and Twill's HandleFiles empties them on any save that doesn't. This is
+     * about the entry only; a block's files go through Twill's own repository
+     * for blocks.
+     *
      * @param  array<string, mixed>  $payload
      * @return array<int, string>
      */
     public function untouchedSections(array $payload): array
     {
-        return array_values(array_filter(
-            ['blocks', 'medias'],
-            fn (string $section) => ! array_key_exists($section, $payload),
-        ));
+        return [
+            'files',
+            ...array_filter(
+                ['blocks', 'medias'],
+                fn (string $section) => ! array_key_exists($section, $payload),
+            ),
+        ];
     }
 
     /**
@@ -177,19 +201,89 @@ class PayloadBuilder
     }
 
     /**
-     * @return array<int, array{type: string, child_key: ?string, content: array<string, mixed>}>
+     * The blocks of get_content by id, children included.
+     *
+     * @param  array<int, array<string, mixed>>  $blocks
+     * @return array<int, array<string, mixed>>
      */
-    protected function storedBlocksOf(TwillModelContract $entry): array
+    protected function blocksById(array $blocks): array
     {
-        if (! method_exists($entry, 'blocks')) {
-            return [];
+        $byId = [];
+
+        foreach ($blocks as $block) {
+            $byId[(int) $block['id']] = $block;
+
+            foreach ($block['children'] as $children) {
+                $byId += $this->blocksById($children);
+            }
         }
 
-        return $entry->blocks()->get()->mapWithKeys(fn ($block) => [(int) $block->id => [
-            'type' => (string) $block->type,
-            'child_key' => $block->child_key,
-            'content' => (array) $block->content,
-        ]])->all();
+        return $byId;
+    }
+
+    /**
+     * The stored block a payload's block stands for: the one with the id that
+     * get_content gave it. Only this entry's own blocks of the same kind match;
+     * anything else is a new block and gets only what it sends.
+     *
+     * @param  array<int, string>  $kinds  stored block types this node may match
+     * @return array<string, mixed>|null
+     */
+    protected function storedBlock(mixed $id, array $kinds): ?array
+    {
+        $stored = is_int($id) || (is_string($id) && ctype_digit($id))
+            ? ($this->storedBlocks[(int) $id] ?? null)
+            : null;
+
+        return $stored !== null && in_array($stored['type'], $kinds, true) ? $stored : null;
+    }
+
+    /**
+     * What a block sends for "medias", "files" or "browsers", on top of what it
+     * has stored. A section it leaves out stays as it is, and an empty one
+     * clears it.
+     *
+     * @param  array<string, mixed>  $block
+     * @param  array<string, mixed>|null  $stored
+     */
+    protected function sectionOf(array $block, string $section, ?array $stored): mixed
+    {
+        $sent = $block[$section] ?? null;
+        $kept = $stored[$section] ?? [];
+
+        return match (true) {
+            $sent === null => $kept,
+            is_array($sent) && $sent !== [] => $this->keepUnsentRoles($sent, $kept),
+            default => $sent,
+        };
+    }
+
+    /**
+     * A role the payload leaves out stays, and so does a language it leaves out
+     * of a role. A plain list is the whole role, and an empty list clears what
+     * it stands for.
+     *
+     * @param  array<string, mixed>  $sent
+     * @param  array<string, array<int|string, mixed>>  $stored
+     * @return array<string, mixed>
+     */
+    protected function keepUnsentRoles(array $sent, array $stored): array
+    {
+        foreach ($sent as $role => $value) {
+            if ($this->isKeyed($value) && $this->isKeyed($stored[$role] ?? null)) {
+                $sent[$role] = array_replace($stored[$role], $value);
+            }
+        }
+
+        return array_replace($stored, $sent);
+    }
+
+    /**
+     * An object, e.g. {"en": [...]}, as opposed to a list.
+     */
+    protected function isKeyed(mixed $value): bool
+    {
+        return is_array($value) && ! array_is_list($value);
     }
 
     /**
@@ -214,27 +308,17 @@ class PayloadBuilder
     }
 
     /**
-     * The block counterpart of keepUnsentLocales(), for a block the payload
-     * sends with the id get_content gave it. Only this entry's own blocks of
-     * the same kind match; anything else is a new block and gets only what it
-     * sends. A translated field the block leaves out keeps all its locales.
+     * The block counterpart of keepUnsentLocales(). A translated field the
+     * block leaves out keeps all its locales.
      *
      * @param  array<string, mixed>  $content
-     * @param  array<int, string>  $kinds  stored block types this node may match
+     * @param  array<string, mixed>|null  $stored  see storedBlock()
      * @param  array<int, string>  $locales
      * @return array<string, mixed>
      */
-    protected function keepUnsentBlockLocales(array $content, mixed $id, array $kinds, array $locales): array
+    protected function keepUnsentBlockLocales(array $content, ?array $stored, array $locales): array
     {
-        $stored = is_int($id) || (is_string($id) && ctype_digit($id))
-            ? ($this->storedBlocks[(int) $id] ?? null)
-            : null;
-
-        if ($stored === null || ! in_array($stored['type'], $kinds, true)) {
-            return $content;
-        }
-
-        foreach ($stored['content'] as $field => $value) {
+        foreach ($stored['content'] ?? [] as $field => $value) {
             if (! $this->isStoredLocaleMap($value, $locales)) {
                 continue;
             }
@@ -255,7 +339,8 @@ class PayloadBuilder
      * Refuse a block id that is no block at all any more. Every update gives
      * the tree fresh ids, so an id from an earlier read, sent again by a retry
      * or by a second update built from the same get_content, would otherwise
-     * make that block new and silently drop the locales it does not send.
+     * make that block new and silently drop the locales, images, files and
+     * links it does not send.
      * Another entry's block id is still just ignored.
      */
     protected function assertCurrentBlockId(mixed $id, string $path): void
@@ -337,7 +422,7 @@ class PayloadBuilder
         // repository (told to ignore the rest) leaves untouched sections alone
         // rather than receiving an empty array and wiping them.
         if (array_key_exists('medias', $payload)) {
-            $this->applyMedias($fields, $payload, $model);
+            $this->applyMedias($fields, $payload, $model, $locales);
         }
 
         if (array_key_exists('browsers', $payload)) {
@@ -478,8 +563,9 @@ class PayloadBuilder
     /**
      * @param  array<string, mixed>  $fields
      * @param  array<string, mixed>  $payload
+     * @param  array<int, string>  $locales
      */
-    protected function applyMedias(array &$fields, array $payload, TwillModelContract $model): void
+    protected function applyMedias(array &$fields, array $payload, TwillModelContract $model, array $locales): void
     {
         $medias = $payload['medias'] ?? [];
 
@@ -493,20 +579,97 @@ class PayloadBuilder
         $fields['medias'] = [];
 
         foreach ($medias as $role => $items) {
-            if (! in_array($role, $allowedRoles, true)) {
+            if (! in_array($role, $allowedRoles, true) && ! isset($this->storedMedias[$role])) {
                 $this->errors[] = "Unknown media role \"{$role}\". Allowed roles: ".(implode(', ', $allowedRoles) ?: '(none)').'.';
 
                 continue;
             }
 
-            $fields['medias'][$role] = $this->normalizeMediaItems($items, "medias.{$role}");
+            $fields['medias'] += $this->buildImages($items, $this->storedMedias[$role] ?? [], (string) $role, "medias.{$role}", $locales);
         }
     }
 
     /**
+     * The images of one role under the keys Twill reads: the role itself, or
+     * role[locale] on a site that sets its images per language. There the
+     * locale is always in the key, because Twill gives a role without one the
+     * locale of the role before it.
+     *
+     * @param  array<int|string, mixed>  $stored  the images this role has now, as get_content gives them
+     * @param  array<int, string>  $locales
+     * @return array<string, array<int, array<string, mixed>>>
+     */
+    protected function buildImages(mixed $value, array $stored, string $role, string $path, array $locales): array
+    {
+        if (! config('twill.media_library.translated_form_fields', false)) {
+            if (! $this->isKeyed($value)) {
+                return [$role => $this->normalizeMediaItems($value, $path, $stored)];
+            }
+
+            $this->errors[] = "\"{$path}\" must be a plain array of media ids: this site has the same images in every language.";
+
+            return [];
+        }
+
+        $built = [];
+
+        foreach ($this->listsPerLocale($value, $path, $locales, $stored, 'media') as $locale => $items) {
+            $otherLocales = array_diff_key($stored, [$locale => true]);
+
+            $built["{$role}[{$locale}]"] = $this->normalizeMediaItems(
+                $items,
+                $this->isKeyed($value) ? "{$path}.{$locale}" : $path,
+                array_merge($stored[$locale] ?? [], ...array_values($otherLocales)),
+            );
+        }
+
+        return $built;
+    }
+
+    /**
+     * What a role holds, as locale => list. A plain list goes under the app's
+     * default locale, as Twill itself does with a role that names none.
+     *
+     * @param  array<int, string>  $locales
+     * @param  array<int|string, mixed>  $stored  what the role has now: a locale the site no longer uses is accepted back
+     * @param  string  $kind  "media" or "file"
+     * @return array<string, array<int, mixed>>
+     */
+    protected function listsPerLocale(mixed $value, string $path, array $locales, array $stored, string $kind): array
+    {
+        if (! is_array($value)) {
+            $this->errors[] = "\"{$path}\" must be an array of {$kind} ids, or an object of locale => [{$kind} ids].";
+
+            return [];
+        }
+
+        if (array_is_list($value)) {
+            return $value === [] ? [] : [(string) config('app.locale') => $value];
+        }
+
+        $lists = [];
+
+        foreach ($value as $locale => $items) {
+            if (! in_array($locale, $locales, true) && ! isset($stored[$locale])) {
+                $this->errors[] = "\"{$path}\" uses unknown locale \"{$locale}\". Send an array of {$kind} ids, or an object keyed by locale: ".implode(', ', $locales).'.';
+            } elseif (! is_array($items) || ! array_is_list($items)) {
+                $this->errors[] = "\"{$path}.{$locale}\" must be an array of {$kind} ids.";
+            } else {
+                $lists[$locale] = $items;
+            }
+        }
+
+        return $lists;
+    }
+
+    /**
+     * An image that is already in this role keeps the crops and custom texts the
+     * payload does not send, also when it is sent as a bare id.
+     *
+     * @param  array<int, array<string, mixed>>  $stored  the images this role has now, the ones to match first at the front
      * @return array<int, array<string, mixed>>
      */
-    protected function normalizeMediaItems(mixed $items, string $path): array
+    protected function normalizeMediaItems(mixed $items, string $path, array $stored = []): array
     {
         if (! is_array($items)) {
             $this->errors[] = "\"{$path}\" must be an array of media ids.";
@@ -515,31 +678,146 @@ class PayloadBuilder
         }
 
         $normalized = [];
+        $timesSent = [];
 
         foreach ($items as $item) {
-            if (is_int($item) || (is_string($item) && ctype_digit($item))) {
-                $normalized[] = ['id' => (int) $item];
-            } elseif (is_array($item) && isset($item['id'])) {
-                $entry = ['id' => (int) $item['id']];
+            $id = $this->idOf($item);
 
-                if (! empty($item['crops']) && is_array($item['crops'])) {
-                    $entry['crops'] = $item['crops'];
-                }
-
-                $normalized[] = $entry;
-            } else {
+            if ($id === null) {
                 $this->errors[] = "\"{$path}\" contains an invalid media reference; use plain media ids from the search_media tool.";
+
+                continue;
             }
+
+            // The same image twice in one role: the second one sent is the
+            // second one stored.
+            $same = array_values(array_filter($stored, fn (array $image) => $image['id'] === $id));
+            $nth = $timesSent[$id] = ($timesSent[$id] ?? -1) + 1;
+            $current = $same[$nth] ?? $same[0] ?? [];
+
+            $crops = $this->mergeCrops(is_array($item) ? ($item['crops'] ?? []) : [], $current['crops'] ?? [], "{$path} image {$id}");
+            $metadatas = $this->mergeMetadatas(is_array($item) ? ($item['metadatas'] ?? []) : [], $current['metadatas'] ?? [], "{$path} image {$id}");
+
+            $normalized[] = ['id' => $id]
+                // Without crops Twill makes the default ones.
+                + ($crops === [] ? [] : ['crops' => $crops])
+                + ['metadatas' => ['custom' => $metadatas]];
         }
 
-        $ids = array_column($normalized, 'id');
-        $existing = Media::query()->whereIn('id', $ids)->pluck('id')->all();
-
-        foreach (array_diff($ids, $existing) as $missing) {
+        foreach ($this->idsNotIn(Media::query(), array_column($normalized, 'id')) as $missing) {
             $this->errors[] = "Media id {$missing} in \"{$path}\" does not exist in the media library.";
         }
 
         return $normalized;
+    }
+
+    /**
+     * The id an image or file is sent by: bare, or in the object get_content
+     * gave it. Null when it is neither.
+     */
+    protected function idOf(mixed $item): ?int
+    {
+        $id = is_array($item) ? ($item['id'] ?? null) : $item;
+
+        return is_int($id) || (is_string($id) && ctype_digit($id)) ? (int) $id : null;
+    }
+
+    /**
+     * @param  Builder<*>  $query
+     * @param  array<int, int>  $ids
+     * @return array<int, int>
+     */
+    protected function idsNotIn(Builder $query, array $ids): array
+    {
+        return $ids === [] ? [] : array_diff(array_unique($ids), $query->whereIn('id', $ids)->pluck('id')->all());
+    }
+
+    /**
+     * The crops of one image, merged per crop name. Twill reads every key of a
+     * crop without checking for it.
+     *
+     * @param  array<string, array<string, mixed>>  $stored
+     * @return array<string, array<string, mixed>>
+     */
+    protected function mergeCrops(mixed $sent, array $stored, string $path): array
+    {
+        $keys = ['name', 'x', 'y', 'width', 'height'];
+
+        foreach (is_array($sent) ? $sent : ['' => $sent] as $name => $crop) {
+            $merged = is_array($crop) ? array_replace($stored[$name] ?? [], array_intersect_key($crop, array_flip($keys))) : [];
+            $numbers = array_filter(array_diff_key($merged, ['name' => true]), fn (mixed $number) => $number !== null);
+
+            if (array_diff($keys, array_keys($merged)) !== [] || $numbers !== array_filter($numbers, is_numeric(...))) {
+                $this->errors[] = "\"{$path}\" needs its \"crops\" as get_content returns them: crop name => {\"name\", \"x\", \"y\", \"width\", \"height\"}. Leave \"crops\" out to keep the ones it has, or to get the default ones for a new image.";
+
+                break;
+            }
+
+            $stored[$name] = $merged;
+        }
+
+        return $stored;
+    }
+
+    /**
+     * The custom texts of one image, merged per text and per locale. Null means
+     * the library's own text. The result always has the keys Twill reads.
+     *
+     * @param  array<string, mixed>  $stored
+     * @return array<string, mixed>
+     */
+    protected function mergeMetadatas(mixed $sent, array $stored, string $path): array
+    {
+        $merged = $stored + ContentSerializer::EMPTY_METADATAS;
+
+        if (! is_array($sent)) {
+            $this->errors[] = "\"{$path}\" metadatas must be an object, e.g. {\"altText\": \"...\"}.";
+
+            return $merged;
+        }
+
+        $locales = $this->registry->locales();
+        $allowed = array_unique([
+            ...array_keys($merged),
+            ...array_column((array) config('twill.media_library.extra_metadatas_fields', []), 'name'),
+        ]);
+
+        foreach ($sent as $name => $value) {
+            if (! in_array($name, $allowed, true)) {
+                $this->errors[] = "\"{$path}\" has no custom text \"{$name}\". Allowed: ".implode(', ', $allowed).'.';
+
+                continue;
+            }
+
+            $current = $merged[$name] ?? null;
+
+            if (! is_array($value)) {
+                $merged[$name] = $value;
+
+                continue;
+            }
+
+            $known = is_array($current) ? [...$locales, ...array_keys($current)] : $locales;
+
+            // {} sends no locale, so every locale keeps its text.
+            foreach ($value as $locale => $text) {
+                if (! in_array($locale, $known, true) || is_array($text)) {
+                    $this->errors[] = "\"{$path}\" metadatas \"{$name}\" must be a text, or an object of locale => text. Locales: ".implode(', ', $locales).'.';
+
+                    continue 2;
+                }
+            }
+
+            if ($value !== []) {
+                // One text for all languages stays the text of those not sent.
+                $merged[$name] = array_replace(
+                    is_array($current) ? $current : ($current === null ? [] : array_fill_keys($locales, $current)),
+                    $value,
+                );
+            }
+        }
+
+        return $merged;
     }
 
     /**
@@ -863,7 +1141,8 @@ class PayloadBuilder
         unset($content['browsers']);
         $this->validateBlockContentLocales($content, $locales, $path);
         $this->assertCurrentBlockId($block['id'] ?? null, $path);
-        $content = $this->keepUnsentBlockLocales($content, $block['id'] ?? null, [$type, $component], $locales);
+        $stored = $this->storedBlock($block['id'] ?? null, [$type, $component]);
+        $content = $this->keepUnsentBlockLocales($content, $stored, $locales);
         $schema = $this->blockSchema->describeBlock($type);
 
         $built = [
@@ -871,8 +1150,7 @@ class PayloadBuilder
             'type' => $component,
             'editor_name' => $editor,
             'content' => $content,
-            'medias' => $this->buildBlockMedias($block['medias'] ?? [], $schema, "block \"{$type}\"", $path),
-            'browsers' => $this->buildBlockBrowsers($block['browsers'] ?? [], $schema, "block \"{$type}\"", $path),
+            ...$this->buildAttachments($block, $stored, $schema, "block \"{$type}\"", $locales, $path),
             'blocks' => [],
         ];
 
@@ -928,11 +1206,34 @@ class PayloadBuilder
     }
 
     /**
-     * @param  array<string, mixed>|null  $schema  of the block or repeater the images belong to
+     * The images, files and links of a block or repeater item, in the two keys
+     * Twill's repository reads: files travel among the images.
+     *
+     * @param  array<string, mixed>  $block  as the payload sends it
+     * @param  array<string, mixed>|null  $stored  see storedBlock()
+     * @param  array<string, mixed>|null  $schema  of the block or repeater; null when it has no form to read
      * @param  string  $owner  names that block or repeater in an error, e.g. repeater "slides"
+     * @param  array<int, string>  $locales
+     * @return array{medias: array<string, array<int, array<string, mixed>>>, browsers: array<string, array<int, array<string, mixed>>>}
+     */
+    protected function buildAttachments(array $block, ?array $stored, ?array $schema, string $owner, array $locales, string $path): array
+    {
+        return [
+            'medias' => array_merge_recursive(
+                $this->buildBlockMedias($this->sectionOf($block, 'medias', $stored), $stored['medias'] ?? [], $schema, $owner, $locales, $path),
+                $this->buildBlockFiles($this->sectionOf($block, 'files', $stored), $stored['files'] ?? [], $schema, $owner, $locales, $path),
+            ),
+            'browsers' => $this->buildBlockBrowsers($this->sectionOf($block, 'browsers', $stored), $stored['browsers'] ?? [], $schema, $owner, $path),
+        ];
+    }
+
+    /**
+     * @param  array<string, array<int|string, mixed>>  $stored  the block's own images: a role its form no longer has is accepted back
+     * @param  array<string, mixed>|null  $schema
+     * @param  array<int, string>  $locales
      * @return array<string, array<int, array<string, mixed>>>
      */
-    protected function buildBlockMedias(mixed $medias, ?array $schema, string $owner, string $path): array
+    protected function buildBlockMedias(mixed $medias, array $stored, ?array $schema, string $owner, array $locales, string $path): array
     {
         if (! is_array($medias)) {
             $this->errors[] = "\"{$path}\" medias must be an object of role => [media ids].";
@@ -944,24 +1245,123 @@ class PayloadBuilder
         $built = [];
 
         foreach ($medias as $role => $items) {
-            if (! array_key_exists($role, $roles)) {
-                $this->errors[] = "\"{$path}\": {$owner} has no media role \"{$role}\". Allowed: ".(implode(', ', array_keys($roles)) ?: '(none)').'.';
+            if (! isset($roles[$role]) && ! isset($stored[$role])) {
+                $this->errors[] = isset($this->blockSchema->fileRoles($schema)[$role])
+                    ? "\"{$path}\": \"{$role}\" is a file role of {$owner}, not an image role. Send it under \"files\", with file ids from the search_files tool."
+                    : "\"{$path}\": {$owner} has no media role \"{$role}\". Allowed: ".(implode(', ', array_keys($roles)) ?: '(none)').'.';
 
                 continue;
             }
 
-            $built[$role] = $this->normalizeMediaItems($items, "{$path}.medias.{$role}");
+            $images = $this->buildImages($items, $stored[$role] ?? [], (string) $role, "{$path}.medias.{$role}", $locales);
+
+            // Twill stores an image in a role from its file list as a file too.
+            if ($this->blockSchema->savesFiles((string) $role)) {
+                foreach ($this->idsNotIn(File::withTrashed(), array_column(array_merge(...array_values($images)), 'id')) as $id) {
+                    $this->errors[] = "\"{$path}\" can't store image {$id} as \"{$role}\": that role is also in twill.block_editor.files, so Twill would store the id as a file too, and no file has it. A developer has to give the image field and the file field different names.";
+                }
+            }
+
+            $built += $images;
         }
 
         return $built;
     }
 
     /**
-     * @param  array<string, mixed>|null  $schema  of the block or repeater the links belong to; null when it has no form to read
-     * @param  string  $owner  names that block or repeater in an error, e.g. repeater "slides"
+     * Files are always sent with their locale in the key; see buildImages().
+     *
+     * @param  array<string, array<string, mixed>>  $stored  the block's own files: a role its form no longer has is accepted back
+     * @param  array<string, mixed>|null  $schema
+     * @param  array<int, string>  $locales
+     * @return array<string, array<int, array{id: int}>>
+     */
+    protected function buildBlockFiles(mixed $files, array $stored, ?array $schema, string $owner, array $locales, string $path): array
+    {
+        if (! is_array($files)) {
+            $this->errors[] = "\"{$path}\" files must be an object of role => [file ids].";
+
+            return [];
+        }
+
+        $roles = $this->blockSchema->fileRoles($schema);
+        $built = [];
+
+        foreach ($files as $role => $value) {
+            $rolePath = "{$path}.files.{$role}";
+
+            if (! isset($roles[$role]) && ! isset($stored[$role])) {
+                $this->errors[] = isset($this->blockSchema->mediaRoles($schema)[$role])
+                    ? "\"{$path}\": \"{$role}\" is an image role of {$owner}, not a file role. Send it under \"medias\", with media ids from the search_media tool."
+                    : "\"{$path}\": {$owner} has no file role \"{$role}\". Allowed: ".(implode(', ', array_keys($roles)) ?: '(none)').'.';
+
+                continue;
+            }
+
+            foreach ($this->listsPerLocale($value, $rolePath, $locales, $stored[$role] ?? [], 'file') as $locale => $items) {
+                $ids = $this->fileIds($items, $this->isKeyed($value) ? "{$rolePath}.{$locale}" : $rolePath);
+
+                if ($ids !== []) {
+                    $this->assertTwillStoresFiles($ids, (string) $role, $rolePath);
+                    $built["{$role}[{$locale}]"] = array_map(fn (int $id) => ['id' => $id], $ids);
+                }
+            }
+        }
+
+        return $built;
+    }
+
+    /**
+     * @param  array<int, mixed>  $items
+     * @return array<int, int>
+     */
+    protected function fileIds(array $items, string $path): array
+    {
+        $ids = array_map($this->idOf(...), $items);
+
+        if (in_array(null, $ids, true)) {
+            $this->errors[] = "\"{$path}\" contains an invalid file reference; use plain file ids from the search_files tool.";
+        }
+
+        $ids = array_values(array_filter($ids, fn (?int $id) => $id !== null));
+
+        foreach ($missing = $this->idsNotIn(File::query(), $ids) as $id) {
+            $this->errors[] = "File id {$id} in \"{$path}\" does not exist in the file library. Find one with the search_files tool; the media library has ids of its own.";
+        }
+
+        return array_values(array_diff($ids, $missing));
+    }
+
+    /**
+     * Refuse the two setups in which Twill does not store a block's files, one
+     * silently and one with a database error. Only a developer can fix either.
+     *
+     * @param  array<int, int>  $ids
+     */
+    protected function assertTwillStoresFiles(array $ids, string $role, string $path): void
+    {
+        if (! $this->blockSchema->savesFiles($role)) {
+            $this->errors[] = "\"{$path}\" can't hold a file yet: Twill doesn't save files for \"{$role}\" until a developer adds that role to twill.block_editor.files. Tell the user. An empty list clears the role.";
+
+            return;
+        }
+
+        // With images per language Twill reads role[locale] as an image too.
+        if (! config('twill.media_library.translated_form_fields', false) || ! $this->blockSchema->savesImages($role)) {
+            return;
+        }
+
+        foreach ($this->idsNotIn(Media::withTrashed(), $ids) as $id) {
+            $this->errors[] = "\"{$path}\" can't hold file {$id}: \"{$role}\" also has a crop config, so Twill would store the id as an image too, and no image has it. A developer has to remove \"{$role}\" from the block's getCrops(): a file role has no crops. Tell the user.";
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $stored  the block's own links: a browser its form no longer has is accepted back
+     * @param  array<string, mixed>|null  $schema
      * @return array<string, array<int, array<string, mixed>>>
      */
-    protected function buildBlockBrowsers(mixed $browsers, ?array $schema, string $owner, string $path): array
+    protected function buildBlockBrowsers(mixed $browsers, array $stored, ?array $schema, string $owner, string $path): array
     {
         if (! is_array($browsers)) {
             $this->errors[] = "\"{$path}\" browsers must be an object of name => [ids].";
@@ -973,7 +1373,7 @@ class PayloadBuilder
         $built = [];
 
         foreach ($browsers as $name => $items) {
-            if ($schema !== null && ! array_key_exists($name, $targets)) {
+            if ($schema !== null && ! array_key_exists($name, $targets) && ! isset($stored[$name])) {
                 $this->errors[] = "\"{$path}\": {$owner} has no browser \"{$name}\". Allowed: ".(implode(', ', array_keys($targets)) ?: '(none)').'.';
 
                 continue;
@@ -1079,7 +1479,8 @@ class PayloadBuilder
             unset($content['browsers']);
             $this->validateBlockContentLocales($content, $locales, "{$path}[{$index}]");
             $this->assertCurrentBlockId($child['id'] ?? null, "{$path}[{$index}]");
-            $content = $this->keepUnsentBlockLocales($content, $child['id'] ?? null, [$type, $component], $locales);
+            $stored = $this->storedBlock($child['id'] ?? null, [$type, $component]);
+            $content = $this->keepUnsentBlockLocales($content, $stored, $locales);
             $schema = $this->blockSchema->describeBlock($type);
 
             $node = [
@@ -1089,8 +1490,7 @@ class PayloadBuilder
                 // block list rather than the repeater list.
                 'is_repeater' => false,
                 'content' => $content,
-                'medias' => $this->buildBlockMedias($child['medias'] ?? [], $schema, "block \"{$type}\"", "{$path}[{$index}]"),
-                'browsers' => $this->buildBlockBrowsers($child['browsers'] ?? [], $schema, "block \"{$type}\"", "{$path}[{$index}]"),
+                ...$this->buildAttachments($child, $stored, $schema, "block \"{$type}\"", $locales, "{$path}[{$index}]"),
                 'blocks' => [],
             ];
 
@@ -1138,14 +1538,14 @@ class PayloadBuilder
             unset($content['browsers']);
             $this->validateBlockContentLocales($content, $locales, "{$path}[{$index}]");
             $this->assertCurrentBlockId($child['id'] ?? null, "{$path}[{$index}]");
-            $content = $this->keepUnsentBlockLocales($content, $child['id'] ?? null, [$component, $childKey, 'dynamic-repeater-'.$childKey], $locales);
+            $stored = $this->storedBlock($child['id'] ?? null, [$component, $childKey, 'dynamic-repeater-'.$childKey]);
+            $content = $this->keepUnsentBlockLocales($content, $stored, $locales);
 
             $node = [
                 'id' => $this->resolveBlockId($child['id'] ?? null, $existingBlockIds, "{$path}[{$index}]"),
                 'type' => $component,
                 'content' => $content,
-                'medias' => $this->buildBlockMedias($child['medias'] ?? [], $schema, "repeater \"{$childKey}\"", "{$path}[{$index}]"),
-                'browsers' => $this->buildBlockBrowsers($child['browsers'] ?? [], $schema, "repeater \"{$childKey}\"", "{$path}[{$index}]"),
+                ...$this->buildAttachments($child, $stored, $schema, "repeater \"{$childKey}\"", $locales, "{$path}[{$index}]"),
                 'blocks' => [],
             ];
 

@@ -79,14 +79,13 @@ DESC;
             // Heavy sections the agent didn't send are left untouched — the
             // repository skips them (no re-validation of existing blocks), so
             // e.g. a fields-only colour change never touches the block tree.
+            // The entry's own files are never sent, so always among them.
             $ignore = $this->builder->untouchedSections($payload);
 
             $sendsBlocks = array_key_exists('blocks', $payload);
 
             DB::transaction(function () use ($repository, $entry, $fields, $ignore, $sendsBlocks) {
-                if ($ignore !== []) {
-                    $repository->addIgnoreFieldsBeforeSave($ignore);
-                }
+                $repository->addIgnoreFieldsBeforeSave($ignore);
 
                 // When blocks ARE sent, replace the tree wholesale: clear the
                 // existing blocks first so the repository recreates from
