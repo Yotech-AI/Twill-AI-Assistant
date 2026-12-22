@@ -11,6 +11,7 @@ use Laravel\Passport\Client;
 use Laravel\Passport\Token;
 use Throwable;
 use TwillAi\Mcp\ConnectorRegistrar;
+use TwillAi\Mcp\Http\Middleware\AllowAppOrigins;
 use TwillAi\Mcp\Http\Middleware\ServeConnectorDiscovery;
 use TwillAi\Mcp\Models\McpClient;
 use TwillAi\Mcp\RedirectUri;
@@ -175,22 +176,25 @@ class DoctorCommand extends Command
      * link must lead to the connector's own approval screen.
      *
      * This is the check to run after upgrading laravel/mcp or Passport. The
-     * connector's discovery answers depend on the 401 header laravel/mcp
-     * writes; if that ever changes, this is where it shows.
+     * first request carries Claude's Origin, because laravel/mcp 1.x answers
+     * an origin it does not allow with a 403 that names no document.
      */
     protected function checkDiscoveryChain(): bool
     {
         $kernel = app(HttpKernel::class);
-        $expectedResource = url('/.well-known/oauth-protected-resource/'.ServeConnectorDiscovery::resourcePath());
+        $expectedResource = url(ServeConnectorDiscovery::protectedResourcePath());
 
         // Absolute, like the two requests below: a bare path is sent to
         // localhost, and the 401 would then name localhost instead of APP_URL.
-        $challenge = $kernel->handle(Request::create(url(ServeConnectorDiscovery::resourcePath()), 'POST', server: ['HTTP_ACCEPT' => 'application/json']));
+        $challenge = $kernel->handle(Request::create(url(ServeConnectorDiscovery::resourcePath()), 'POST', server: [
+            'HTTP_ACCEPT' => 'application/json',
+            'HTTP_ORIGIN' => AllowAppOrigins::ORIGINS[0],
+        ]));
         $header = (string) $challenge->headers->get('WWW-Authenticate');
 
         if (! str_contains($header, 'resource_metadata="'.$expectedResource.'"')) {
             $this->error('  chain:       BROKEN — the endpoint\'s 401 does not point at '.$expectedResource);
-            $this->line('               (got: '.($header === '' ? 'no WWW-Authenticate header' : $header).')');
+            $this->line('               (got: HTTP '.$challenge->getStatusCode().', '.($header === '' ? 'no WWW-Authenticate header' : $header).')');
 
             return false;
         }
