@@ -61,7 +61,7 @@ class ValidateClientRegistration
             }
         }
 
-        // laravel/mcp 0.9 refuses every scheme but http and https unless
+        // laravel/mcp 0.9 and 1.x refuse every scheme but http and https unless
         // mcp.custom_schemes lists it. The ones that got this far are the
         // private-use schemes OAuth 2.1 allows, so a registration may use
         // them, unless the host keeps a list of its own: then that list

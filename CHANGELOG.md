@@ -2,6 +2,38 @@
 
 Notable changes to `yotech-ai/twill-cms-ai-assistant`. Releases before 1.3.0 are described on the [GitHub releases page](https://github.com/Yotech-AI/Twill-AI-Assistant/releases).
 
+## 1.6.0 (unreleased)
+
+### Added
+
+- **laravel/mcp 1.x support**, from 1.2.1, alongside 0.9 and 0.5.9. The connector then also serves clients on MCP protocol `2026-07-28` (`server/discover`), next to those that open with `initialize`. Composer still refuses 1.0.0 up to 1.2.0, which security advisories cover, and the untested 0.6 to 0.8.
+- On laravel/mcp 1.x, the connector's endpoint accepts requests from the origins of Claude, ChatGPT and Mistral Le Chat. laravel/mcp's new `Origin` check refuses them otherwise. It applies to the connector only; your own MCP servers keep laravel/mcp's rule.
+
+### Changed
+
+- The endpoint's 401 always names the connector's own discovery document, also on a site that points laravel/mcp's 401 somewhere else (possible from laravel/mcp 1.3).
+- `mcp:doctor` checks the sign-in chain with Claude's `Origin`, and shows the HTTP status when the chain is broken.
+
+### Upgrading from 1.5
+
+```bash
+composer update yotech-ai/twill-cms-ai-assistant
+```
+
+A site that stays on laravel/mcp 0.9 or 0.5 has nothing else to do. There are no migrations and no new config keys.
+
+To move to laravel/mcp 1.x, which clears the security advisories for laravel/mcp, run this after the update above. 1.5 refuses laravel/mcp 1.x, so the order matters:
+
+```bash
+composer require laravel/mcp:^1.2.1 -W
+php artisan route:cache   # only if you cache routes
+php artisan mcp:doctor
+```
+
+- A connected Claude doesn't have to connect again: its access and refresh tokens keep working, and so do other connected apps.
+- On laravel/mcp 1.x, an app that sends an `Origin` of its own and isn't Claude, ChatGPT or Le Chat gets a 403 until you add that origin to `allowed_origins` in `config/mcp.php`.
+- If the site has an MCP server of its own, read laravel/mcp's [upgrade guide](https://github.com/laravel/mcp/blob/main/UPGRADE.md) for it too.
+
 ## 1.5.0 (2026-12-22)
 
 ### Added

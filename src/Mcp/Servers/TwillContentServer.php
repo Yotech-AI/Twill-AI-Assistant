@@ -59,8 +59,9 @@ class TwillContentServer extends Server
     /**
      * The instructions describe the connected site's own modules, locales and
      * quirks, so they are composed at build time rather than hard-coded.
-     * Laravel\Mcp\Server reads $this->instructions when it builds its response,
-     * after construction, so assigning here works on both 0.5.x and 0.9.x.
+     * Every supported laravel/mcp reads $this->instructions and $this->tools
+     * when it answers a message, after construction, so what is assigned here
+     * reaches a client through initialize and, on 1.x, through server/discover.
      */
     public function __construct(Transport $transport)
     {

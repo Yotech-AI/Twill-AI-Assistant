@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Passport\Passport;
 use TwillAi\Mcp\Http\Controllers\ConnectorAuthorizationController;
+use TwillAi\Mcp\Http\Middleware\AllowAppOrigins;
 use TwillAi\Mcp\Http\Middleware\GuardPassportAuthorization;
 use TwillAi\Mcp\Http\Middleware\ServeConnectorDiscovery;
 use TwillAi\Mcp\Http\Middleware\ValidateClientRegistration;
@@ -38,6 +39,7 @@ class McpServiceProvider extends ServiceProvider
     {
         $this->registerServers();
         $this->registerDiscovery();
+        $this->registerAppOrigins();
         $this->registerClientRegistrationRules();
         $this->registerPassportScreenGuard();
         $this->registerLegacyAuthorizationScreen();
@@ -74,6 +76,16 @@ class McpServiceProvider extends ServiceProvider
     protected function registerDiscovery(): void
     {
         $this->app->make(HttpKernel::class)->prependMiddleware(ServeConnectorDiscovery::class);
+    }
+
+    /**
+     * The origins of the AI apps the connector serves, for the Origin check of
+     * laravel/mcp 1.x. AllowAppOrigins explains why this is global middleware
+     * too.
+     */
+    protected function registerAppOrigins(): void
+    {
+        $this->app->make(HttpKernel::class)->prependMiddleware(AllowAppOrigins::class);
     }
 
     /**

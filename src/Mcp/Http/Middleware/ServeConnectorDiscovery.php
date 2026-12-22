@@ -19,8 +19,11 @@ use Symfony\Component\HttpFoundation\Response;
  * So this middleware answers the connector's addresses itself: the protected
  * resource document for the connector path (RFC 9728), naming this package's
  * issuer, and that issuer's authorization server metadata (RFC 8414, plus the
- * OpenID Connect addresses some clients try). Every other request passes
- * through untouched, including the host's own discovery documents.
+ * OpenID Connect addresses some clients try). It also makes the endpoint's 401
+ * name that resource document: laravel/mcp 1.3 and up lets a host point every
+ * MCP endpoint's 401 at a document of its own, which would send a connector
+ * to the customer login. Every other request passes through untouched,
+ * including the host's own discovery documents.
  *
  * It is global middleware on purpose. laravel/mcp registers a catch-all route
  * for `.well-known/oauth-protected-resource/{path}`, and which of two matching
@@ -32,19 +35,23 @@ class ServeConnectorDiscovery
 {
     /**
      * The scope laravel/mcp registers with Passport. A literal because 0.5
-     * has no constant for it (0.9 names it Registrar::OAUTH_SCOPE).
+     * has no constant for it (0.9 and 1.x name it Registrar::OAUTH_SCOPE).
      */
     public const SCOPE = 'mcp:use';
 
     public function handle(Request $request, Closure $next): Response
     {
+        $path = trim($request->path(), '/');
+
+        if ($path === self::resourcePath()) {
+            return self::challenge($next($request));
+        }
+
         if (! $request->isMethod('GET')) {
             return $next($request);
         }
 
-        $path = trim($request->path(), '/');
-
-        if ($path === '.well-known/oauth-protected-resource/'.self::resourcePath()) {
+        if ($path === self::protectedResourcePath()) {
             return new JsonResponse(self::protectedResourceMetadata());
         }
 
@@ -60,6 +67,11 @@ class ServeConnectorDiscovery
         return trim((string) config('twill-ai.mcp.path', 'mcp/twill'), '/');
     }
 
+    public static function protectedResourcePath(): string
+    {
+        return '.well-known/oauth-protected-resource/'.self::resourcePath();
+    }
+
     public static function issuerPath(): string
     {
         return trim((string) config('twill-ai.mcp.oauth_prefix', 'twill-ai/oauth'), '/');
@@ -68,6 +80,18 @@ class ServeConnectorDiscovery
     public static function issuer(): string
     {
         return url(self::issuerPath());
+    }
+
+    /**
+     * The 401 a client starts from, in the form laravel/mcp writes it.
+     */
+    protected static function challenge(Response $response): Response
+    {
+        if ($response->getStatusCode() === 401) {
+            $response->headers->set('WWW-Authenticate', 'Bearer realm="mcp", resource_metadata="'.url(self::protectedResourcePath()).'"');
+        }
+
+        return $response;
     }
 
     /**

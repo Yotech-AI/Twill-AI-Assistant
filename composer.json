@@ -16,17 +16,17 @@
     "pestphp/pest": "^4.0",
     "pestphp/pest-plugin-laravel": "^4.0",
     "laravel/pint": "^1.24",
-    "laravel/mcp": "^0.9",
+    "laravel/mcp": "^1.2.1",
     "laravel/passport": "^13.7.1",
     "phpoffice/phpword": "^1.4",
     "yotech-ai/twill-cms-seo-suite": "^1.0"
   },
   "conflict": {
-    "laravel/mcp": "<0.5.9 || >=0.6,<0.9 || >=0.10",
+    "laravel/mcp": "<0.5.9 || >=0.6,<0.9 || >=0.10,<1.2.1 || >=2.0",
     "laravel/passport": "<13.7.1 || >=14.0"
   },
   "suggest": {
-    "laravel/mcp": "Required for the MCP connector (^0.5.9 || ^0.9).",
+    "laravel/mcp": "Required for the MCP connector (^1.2.1, or the older ^0.9 and ^0.5.9).",
     "laravel/passport": "Required for the MCP connector's OAuth 2.1 flow (^13.7.1 — 13.7.0 and below carry CVE-2026-39976 in the token guard).",
     "phpoffice/phpword": "Required to read .docx chat attachments (^1.4)."
   },
@@ -54,9 +54,8 @@
     "policy": {
       "advisories": {
         "ignore-id": {
-          "PKSA-5q4v-xk3h-245g": "laravel/mcp, insecure OAuth redirect: fixed in 0.9.6, but CI still tests the supported 0.5 series.",
-          "PKSA-88pq-9bwm-q4nh": "laravel/mcp, OAuth discovery of its MCP client: this package only uses the server.",
-          "PKSA-dy2g-9q4m-kp74": "laravel/mcp, redirects followed by its MCP client: this package only uses the server.",
+          "PKSA-5q4v-xk3h-245g": "laravel/mcp, insecure OAuth redirect: fixed in 0.9.6 and 1.0.1, but CI still tests the supported 0.5 series.",
+          "PKSA-dy2g-9q4m-kp74": "laravel/mcp, redirects followed by its MCP client: fixed in 1.2.1 only, but CI still tests the supported 0.5 and 0.9 series. This package only uses the server.",
           "PKSA-q4kk-fdbg-szk2": "laravel/ai, no size limit on remote attachments: fixed in 0.11.3, but CI still tests the supported 0.3 and 0.10 series."
         }
       }
