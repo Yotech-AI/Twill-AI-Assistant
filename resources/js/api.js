@@ -103,6 +103,7 @@ export const TOOL_LABELS = {
     get_module_schema: 'Reading module schema',
     list_blocks: 'Reading block library',
     search_media: 'Searching media library',
+    search_files: 'Searching file library',
     search_content: 'Searching content',
     get_content: 'Reading content',
     create_content: 'Creating draft',
