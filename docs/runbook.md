@@ -100,8 +100,10 @@ count and attribution.
 | `403` mentioning a registered connector | The app registered itself and was approved with self-service off, or on Passport's own `/oauth/authorize` — see above |
 | Approval screen says to ask a Twill editor or admin | The user is view-only. Approving takes Twill's edit gate |
 | Approval screen says the app is not allowed on this site | Its redirect host is not in `twill-ai.mcp.allowed_redirect_hosts` |
-| `invalid_redirect_uri` when the app registers | Its redirect URI is not https, http on a loopback address, or a private-use scheme |
+| `invalid_redirect_uri` when the app registers | Its redirect URI is not https, http on a loopback address, or a private-use scheme with a host (`cursor://host/...`) |
 | `403` mentioning attribution | Connector has no linked Twill user — re-create it |
+| `403` saying the request origin is not allowed | laravel/mcp 1.x does not know the app's `Origin`. Add it to `allowed_origins` in `config/mcp.php` |
+| `400` with code `-32020` | laravel/mcp 1.x: the client's MCP headers do not match its request, or a proxy strips `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` |
 | `403` mentioning HTTPS | Connector pointed at `http://`, or a proxy not forwarding the scheme |
 | Approval page redirects to the customer login | Claude was sent to Passport's `/oauth/authorize` instead of the connector's own screen. Run `mcp:doctor`: its `chain` line names the broken link |
 | Token requests fail after a deploy | `passport:keys` never ran on that server — see below |

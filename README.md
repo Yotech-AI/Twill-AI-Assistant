@@ -78,8 +78,10 @@ php artisan queue:work twill-ai --queue=twill-ai --timeout=620
 Off by default. It exposes the same content tools to an external MCP client over OAuth 2.1, and stays completely dormant unless **both** `twill-ai.mcp.enabled` is true and `laravel/mcp` is installed — so a site can run the assistant with no OAuth stack at all.
 
 ```bash
-composer require laravel/mcp "laravel/passport:^13.7.1"
+composer require "laravel/mcp:^1.2.1" "laravel/passport:^13.7.1"
 ```
+
+laravel/mcp 0.9 and 0.5.9 also work, so a site on one of them can stay there. A new site should take 1.x: a security advisory covers every version below 1.2.1, and Composer may refuse to install those.
 
 > **Security:** use Passport **13.7.1 or newer**. Versions 13.0.0–13.7.0 carry [CVE-2026-39976](https://github.com/advisories/GHSA-wc55-9qj2-7v4h), a high-severity flaw in the token guard — the exact component this connector authenticates on.
 
@@ -110,7 +112,13 @@ Approving also revokes any token the app was given before it was a connector, so
 | `twill-ai.mcp.self_service` (`TWILL_AI_MCP_SELF_SERVICE`) | `true` | Off, an app works only once a server admin registers it with `mcp:client-create`, as in 1.3. |
 | `twill-ai.mcp.allowed_redirect_hosts` | `null`: any app | The hosts an app's access may go to, e.g. `['claude.ai', 'chatgpt.com']`. An app for another host gets no Approve button. List a desktop app on its own scheme by the scheme, e.g. `cursor`. |
 
-Dynamic client registration (`/oauth/register`) accepts only the redirect URIs OAuth 2.1 allows: https, http on a loopback address (`localhost`, `127.0.0.1`, `[::1]`) for a desktop app, or an app's private-use scheme. Anything else, a host with characters outside ASCII included, is refused with `invalid_redirect_uri`. Private-use schemes need laravel/mcp 0.9, and if you set `mcp.custom_schemes` yourself, that list decides which ones register. The endpoint is shared with your application, so while self-service is on these rules apply to your own MCP server's clients too.
+Dynamic client registration (`/oauth/register`) accepts only the redirect URIs OAuth 2.1 allows: https, http on a loopback address (`localhost`, `127.0.0.1`, `[::1]`) for a desktop app, or an app's private-use scheme. Anything else, a host with characters outside ASCII included, is refused with `invalid_redirect_uri`. Private-use schemes need laravel/mcp 0.9 or 1.x and a host after the scheme (`com.example.app://callback`, not `com.example.app:/callback`), and if you set `mcp.custom_schemes` yourself, that list decides which ones register. The endpoint is shared with your application, so while self-service is on these rules apply to your own MCP server's clients too.
+
+**Browser origins.** laravel/mcp 1.x refuses a request with an `Origin` header it does not know, with a 403. The connector's endpoint takes the origins of Claude, ChatGPT and Mistral Le Chat, next to what laravel/mcp allows itself: no `Origin` at all, your `APP_URL` and localhost. If another app sends its own origin, add it to `config/mcp.php`:
+
+```php
+'allowed_origins' => ['https://app.example'],
+```
 
 ### The Connectors page
 
@@ -128,10 +136,10 @@ Dynamic client registration (`/oauth/register`) accepts only the redirect URIs O
 The connector runs its own OAuth authorization server, so it sits next to an application that uses Passport for its own customers (a customer API, or its own MCP server) without changing anything global:
 
 - **Its own approval screen**, at `/twill-ai/oauth/authorize` (`twill-ai.mcp.oauth_prefix`), behind the CMS login. `passport.guard` stays whatever your application needs; leave it at `web` for a customer login.
-- **Its own discovery documents.** Claude reads the connector's protected-resource document and its issuer's metadata, which name that approval screen. Every other discovery request, including your own MCP server's, is answered by laravel/mcp as before. The connector answers its addresses in global middleware, before routing, so route order and `route:cache` cannot change the result.
+- **Its own discovery documents.** The endpoint's 401 names the connector's protected-resource document, and Claude reads that and its issuer's metadata, which name that approval screen. Every other discovery request, including your own MCP server's, is answered by laravel/mcp as before. The connector answers its addresses in global middleware, before routing, so route order and `route:cache` cannot change the result.
 - **Your approval screen is left alone.** The package only replaces Passport's global approval view on the old setup below.
 - **Connector clients are bound to the CMS user provider** (`oauth_clients.provider`), so their tokens are refused by any other Passport guard. `mcp:client-create` does this; `mcp:doctor` flags an older client that is not bound.
-- **Tested versions only.** The package declares conflicts with untested laravel/mcp (anything but 0.5.9+ and 0.9) and Passport (anything but 13.7.1 to 13.x), so an upgrade the connector has not been tested against is refused at install time instead of failing at sign-in.
+- **Tested versions only.** The package declares conflicts with untested laravel/mcp (anything but 0.5.9+, 0.9 and 1.2.1 and up in 1.x) and Passport (anything but 13.7.1 to 13.x), so an upgrade the connector has not been tested against is refused at install time instead of failing at sign-in.
 
 Token issuing (`/oauth/token`) and dynamic registration (`/oauth/register`) are shared with the application; neither depends on who is logged in.
 
