@@ -5,6 +5,7 @@ use Laravel\Mcp\Server\Transport\FakeTransporter;
 use TwillAi\Mcp\Servers\TwillContentServer;
 use TwillAi\Mcp\Tools\CreateContent;
 use TwillAi\Mcp\Tools\ListModules;
+use TwillAi\Mcp\Tools\SearchFiles;
 use TwillAi\Mcp\Tools\UpdateContent;
 use TwillAi\Seo\SeoBridgeContract;
 use TwillAi\Tests\Fixtures\FakeSeoBridge;
@@ -25,7 +26,7 @@ beforeEach(function () {
  * Reads the INSTANCE, not the property default.
  *
  * The SEO tools are appended in the constructor, because their gate is only
- * decided at boot — getDefaultValue() cannot see them and would report eight
+ * decided at boot — getDefaultValue() cannot see them and would report nine
  * whatever the truth was.
  *
  * @return array<int, class-string>
@@ -47,7 +48,7 @@ function mcpRegisteredTools(): array
  * The connector's tool surface is a contract, not an implementation detail:
  * docs/test-plan.md has a human counting these, so both counts are pinned.
  */
-it('registers exactly the eight content tools without the SEO Suite', function () {
+it('registers exactly the nine content tools without the SEO Suite', function () {
     app()->instance(SeoBridgeContract::class, new FakeSeoBridge(available: false));
 
     $names = collect(mcpRegisteredTools())->map(fn (string $tool) => app($tool)->name())->all();
@@ -59,6 +60,7 @@ it('registers exactly the eight content tools without the SEO Suite', function (
         'search_content',
         'get_content',
         'search_media',
+        'search_files',
         'create_content',
         'update_content',
     ]);
@@ -69,14 +71,16 @@ it('adds exactly three SEO tools when the Suite is installed', function () {
 
     $names = collect(mcpRegisteredTools())->map(fn (string $tool) => app($tool)->name())->all();
 
-    expect($names)->toHaveCount(11)
+    expect($names)->toHaveCount(12)
         ->toContain('get_seo', 'analyze_seo_text', 'update_seo');
 });
 
-it('exposes no tool that can publish or delete', function () {
+it('exposes no tool that can publish, delete or upload', function () {
+    app()->instance(SeoBridgeContract::class, new FakeSeoBridge(available: true));
+
     $names = collect(mcpRegisteredTools())->map(fn (string $tool) => app($tool)->name());
 
-    expect($names->filter(fn (string $name) => str_contains($name, 'publish') || str_contains($name, 'delete')))
+    expect($names->filter(fn (string $name) => preg_match('/publish|delete|upload|attachment/', $name) === 1))
         ->toBeEmpty();
 });
 
@@ -85,6 +89,7 @@ it('marks read tools read-only and write tools not', function () {
     $readOnly = fn (string $tool) => ((array) app($tool)->toArray()['annotations'])['readOnlyHint'] ?? false;
 
     expect($readOnly(ListModules::class))->toBeTrue()
+        ->and($readOnly(SearchFiles::class))->toBeTrue()
         ->and($readOnly(CreateContent::class))->toBeFalse();
 });
 

@@ -7,7 +7,7 @@ use TwillAi\Tests\Fixtures\FakeSeoBridge;
 
 /**
  * mcp:doctor read the $tools property's compile-time DEFAULT by reflection, so
- * it reported eight tools on a site exposing eleven and never resolve-checked
+ * it reported nine tools on a site exposing twelve and never resolve-checked
  * the three it could not see. Both the server and the doctor were tested, but
  * nothing asserted they AGREE — which is the only property that matters for a
  * command whose job is to describe the server.
@@ -20,19 +20,19 @@ use TwillAi\Tests\Fixtures\FakeSeoBridge;
 it('reports the SEO tools the server actually exposes', function () {
     app()->instance(SeoBridgeContract::class, new FakeSeoBridge(available: true));
 
-    expect(TwillContentServer::effectiveTools())->toHaveCount(11);
+    expect(TwillContentServer::effectiveTools())->toHaveCount(12);
 
     $this->artisan('mcp:doctor')
-        ->expectsOutputToContain('11 registered');
+        ->expectsOutputToContain('12 registered');
 });
 
-it('reports eight without the Suite', function () {
+it('reports nine without the Suite', function () {
     app()->instance(SeoBridgeContract::class, new FakeSeoBridge(available: false));
 
-    expect(TwillContentServer::effectiveTools())->toHaveCount(8);
+    expect(TwillContentServer::effectiveTools())->toHaveCount(9);
 
     $this->artisan('mcp:doctor')
-        ->expectsOutputToContain('8 registered');
+        ->expectsOutputToContain('9 registered');
 });
 
 it('resolves every tool it reports, SEO ones included', function () {

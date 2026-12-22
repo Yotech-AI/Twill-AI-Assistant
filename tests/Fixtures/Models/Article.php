@@ -3,6 +3,7 @@
 namespace TwillAi\Tests\Fixtures\Models;
 
 use A17\Twill\Models\Behaviors\HasBlocks;
+use A17\Twill\Models\Behaviors\HasFiles;
 use A17\Twill\Models\Behaviors\HasMedias;
 use A17\Twill\Models\Behaviors\HasRelated;
 use A17\Twill\Models\Behaviors\HasSlug;
@@ -21,6 +22,7 @@ class Article extends Model
     // most of the suite — unloadable on a site without the SEO Suite, which CI
     // runs on purpose. SeoArticle carries it instead.
     use HasBlocks;
+    use HasFiles;
     use HasMedias;
     use HasRelated;
     use HasSlug;
@@ -42,6 +44,11 @@ class Article extends Model
 
     public $slugAttributes = [
         'title',
+    ];
+
+    // A file of the entry itself, which only a human can set.
+    public $filesParams = [
+        'manual',
     ];
 
     public $mediasParams = [

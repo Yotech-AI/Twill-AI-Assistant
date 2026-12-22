@@ -5,6 +5,7 @@ namespace TwillAi\Tests\Fixtures;
 use A17\Twill\Facades\TwillBlocks;
 use Illuminate\Support\ServiceProvider;
 use TwillAi\Tests\Fixtures\Blocks\FixtureBanner;
+use TwillAi\Tests\Fixtures\Blocks\FixtureCard;
 use TwillAi\Tests\Fixtures\Blocks\FixtureFaq;
 use TwillAi\Tests\Fixtures\Blocks\FixtureGallery;
 use TwillAi\Tests\Fixtures\Blocks\FixtureOptions;
@@ -36,6 +37,7 @@ class FixtureServiceProvider extends ServiceProvider
         FixtureGallery::class,
         FixtureStack::class,
         FixtureOptions::class,
+        FixtureCard::class,
     ];
 
     public function register(): void
