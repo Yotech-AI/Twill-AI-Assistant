@@ -811,7 +811,7 @@ class PayloadBuilder
             if ($value !== []) {
                 // One text for all languages stays the text of those not sent.
                 $merged[$name] = array_replace(
-                    is_array($current) ? $current : ($current === null ? [] : array_fill_keys($locales, $current)),
+                    is_array($current) ? $current : ($current === null ? [] : array_fill_keys([...$locales, ...getLocales()], $current)),
                     $value,
                 );
             }
