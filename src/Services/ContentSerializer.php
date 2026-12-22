@@ -3,6 +3,7 @@
 namespace TwillAi\Services;
 
 use A17\Twill\Models\Contracts\TwillModelContract;
+use Closure;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -223,12 +224,18 @@ class ContentSerializer
      * child key (nested block editor vs inline repeater) when rebuilding.
      *
      * @param  Collection<int, Collection>  $childrenByParent
+     * @param  (Closure(): (array<string, mixed>|null))|null  $parentSchema
      * @return array<string, mixed>
      */
-    protected function serializeBlockNode(object $block, Collection $childrenByParent): array
+    protected function serializeBlockNode(object $block, Collection $childrenByParent, ?Closure $parentSchema = null): array
     {
+        // Read only when a link needs it: describing a block runs its form.
+        $schema = fn (): ?array => $parentSchema !== null && $this->blockSchema->isRepeater($block->type)
+            ? $this->blockSchema->repeaterSchemaFor($parentSchema(), (string) $block->child_key)
+            : $this->blockSchema->describeBlock($block->type);
+
         $content = (array) $block->content;
-        $browsers = $this->serializeBlockBrowsers($block, $content);
+        $browsers = $this->serializeBlockBrowsers($block, $content, $schema);
         unset($content['browsers']);
 
         $node = [
@@ -242,7 +249,7 @@ class ContentSerializer
 
         foreach (($childrenByParent[$block->id] ?? collect())->sortBy('position')->groupBy('child_key') as $childKey => $kids) {
             $node['children'][(string) $childKey] = $kids
-                ->map(fn ($child) => $this->serializeBlockNode($child, $childrenByParent))
+                ->map(fn ($child) => $this->serializeBlockNode($child, $childrenByParent, $schema))
                 ->values()
                 ->all();
         }
@@ -255,9 +262,10 @@ class ContentSerializer
      * endpointType comes from twill_related rows saved by BlockRepository.
      *
      * @param  array<string, mixed>  $content
+     * @param  Closure(): (array<string, mixed>|null)  $schema
      * @return array<string, array<int, array<string, mixed>>>
      */
-    protected function serializeBlockBrowsers(object $block, array $content): array
+    protected function serializeBlockBrowsers(object $block, array $content, Closure $schema): array
     {
         $fromContent = collect($content['browsers'] ?? []);
 
@@ -266,13 +274,13 @@ class ContentSerializer
         }
 
         $related = DB::table(config('twill.related_table', 'twill_related'))
-            ->where('subject_type', 'blocks')
+            ->where('subject_type', $block->getMorphClass())
             ->where('subject_id', $block->id)
             ->orderBy('position')
             ->get()
             ->groupBy('browser_name');
 
-        return $fromContent->map(function ($ids, $browserName) use ($related, $block) {
+        return $fromContent->map(function ($ids, $browserName) use ($related, $schema) {
             $rows = $related[$browserName] ?? collect();
 
             if ($rows->isNotEmpty()) {
@@ -283,7 +291,7 @@ class ContentSerializer
             }
 
             // Fallback: ids only — resolve the target from the block schema.
-            $targets = $this->blockSchema->browserTargetsFor($block->type)[$browserName] ?? [];
+            $targets = $this->blockSchema->browserTargets($schema())[$browserName] ?? [];
 
             return collect($ids)->map(fn ($id) => array_filter([
                 'id' => (int) $id,

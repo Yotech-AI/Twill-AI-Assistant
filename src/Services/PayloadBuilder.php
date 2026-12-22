@@ -4,7 +4,9 @@ namespace TwillAi\Services;
 
 use A17\Twill\Models\Contracts\TwillModelContract;
 use A17\Twill\Models\Media;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use TwillAi\Exceptions\TwillAiException;
 
 /**
@@ -46,6 +48,16 @@ class PayloadBuilder
      */
     protected array $storedBlocks = [];
 
+    /**
+     * The links the entry's stored blocks have, on an update that sends
+     * blocks: browser name => "<endpointType>#<id>" => true. What get_content
+     * returned is accepted back as it is, also when the linked entry is in the
+     * trash or the browser's form does not say which model it links to.
+     *
+     * @var array<string, array<string, true>>
+     */
+    protected array $storedLinks = [];
+
     protected bool $updating = false;
 
     public function __construct(
@@ -61,6 +73,7 @@ class PayloadBuilder
     public function buildForCreate(string $moduleKey, array $payload): array
     {
         $this->storedBlocks = [];
+        $this->storedLinks = [];
         $this->updating = false;
 
         $fields = $this->build($moduleKey, $payload, existing: null, freshBlockIds: true);
@@ -109,6 +122,7 @@ class PayloadBuilder
         }
 
         $this->storedBlocks = $this->storedBlocksOf($entry);
+        $this->storedLinks = array_key_exists('blocks', $payload) ? $this->storedLinksOf(array_keys($this->storedBlocks)) : [];
         $this->updating = true;
 
         // Which locales are active is the editor's call, like publishing, so
@@ -176,6 +190,27 @@ class PayloadBuilder
             'child_key' => $block->child_key,
             'content' => (array) $block->content,
         ]])->all();
+    }
+
+    /**
+     * @param  array<int, int>  $blockIds
+     * @return array<string, array<string, true>>
+     */
+    protected function storedLinksOf(array $blockIds): array
+    {
+        $blockModel = twillModel('block');
+        $links = [];
+
+        $rows = DB::table(config('twill.related_table', 'twill_related'))
+            ->where('subject_type', (new $blockModel)->getMorphClass())
+            ->whereIn('subject_id', $blockIds)
+            ->get(['browser_name', 'related_type', 'related_id']);
+
+        foreach ($rows as $row) {
+            $links[$row->browser_name][$row->related_type.'#'.$row->related_id] = true;
+        }
+
+        return $links;
     }
 
     /**
@@ -585,10 +620,15 @@ class PayloadBuilder
     }
 
     /**
+     * Links are stored under the target's morph class, as Twill's own admin
+     * does: the class name, or its alias on a site with a morph map. The
+     * payload may use either.
+     *
      * @param  array<int, string>  $targetModels
+     * @param  array<string, true>  $storedLinks  the entry's own links in this browser, see $storedLinks
      * @return array<int, array<string, mixed>>
      */
-    protected function normalizeBrowserItems(mixed $items, array $targetModels, string $path): array
+    protected function normalizeBrowserItems(mixed $items, array $targetModels, string $path, array $storedLinks = []): array
     {
         if (! is_array($items)) {
             $this->errors[] = "\"{$path}\" must be an array of ids.";
@@ -597,34 +637,52 @@ class PayloadBuilder
         }
 
         $normalized = [];
+        $idsByModel = [];
 
         foreach ($items as $item) {
-            if (is_int($item) || (is_string($item) && ctype_digit($item))) {
-                if (count($targetModels) !== 1) {
-                    $this->errors[] = "\"{$path}\" links to multiple content types; provide objects with id + endpointType.";
+            $isId = is_int($item) || (is_string($item) && ctype_digit($item));
 
-                    continue;
-                }
-
-                $normalized[] = ['id' => (int) $item, 'endpointType' => $targetModels[0]];
-            } elseif (is_array($item) && isset($item['id'])) {
-                $endpointType = $item['endpointType'] ?? (count($targetModels) === 1 ? $targetModels[0] : null);
-
-                if (! $endpointType || ! in_array($endpointType, $targetModels, true)) {
-                    $this->errors[] = "\"{$path}\" item ".$item['id'].' has an invalid endpointType.';
-
-                    continue;
-                }
-
-                $normalized[] = ['id' => (int) $item['id'], 'endpointType' => $endpointType];
-            } else {
+            if (! $isId && ! (is_array($item) && isset($item['id']))) {
                 $this->errors[] = "\"{$path}\" contains an invalid reference; use ids from the search_content tool.";
+
+                continue;
             }
+
+            $id = (int) ($isId ? $item : $item['id']);
+            $type = $isId ? null : ($item['endpointType'] ?? null);
+
+            if (is_string($type) && isset($storedLinks["{$type}#{$id}"]) && class_exists($this->modelForType($type))) {
+                $normalized[] = ['id' => $id, 'endpointType' => $type];
+
+                continue;
+            }
+
+            if ($targetModels === []) {
+                $this->errors[] = "\"{$path}\" does not say which content it links to, so it only takes the links this entry already has, exactly as get_content returned them.";
+
+                continue;
+            }
+
+            if ($type === null && count($targetModels) !== 1) {
+                $this->errors[] = "\"{$path}\" links to multiple content types; provide objects with id + endpointType.";
+
+                continue;
+            }
+
+            $model = $type === null ? $targetModels[0] : $this->targetModelForType($type, $targetModels);
+
+            if ($model === null) {
+                $this->errors[] = "\"{$path}\" item {$id} has an invalid endpointType. Allowed: ".implode(', ', $targetModels).'.';
+
+                continue;
+            }
+
+            $normalized[] = ['id' => $id, 'endpointType' => (new $model)->getMorphClass()];
+            $idsByModel[$model][] = $id;
         }
 
         // Validate the referenced entries exist.
-        foreach (collect($normalized)->groupBy('endpointType') as $modelClass => $group) {
-            $ids = $group->pluck('id')->all();
+        foreach ($idsByModel as $modelClass => $ids) {
             $existing = $modelClass::query()->whereIn('id', $ids)->pluck('id')->all();
 
             foreach (array_diff($ids, $existing) as $missing) {
@@ -633,6 +691,36 @@ class PayloadBuilder
         }
 
         return $normalized;
+    }
+
+    /**
+     * The model class a link's type stands for: a class name, or an alias from
+     * the site's morph map.
+     */
+    protected function modelForType(string $type): string
+    {
+        return Relation::getMorphedModel($type) ?? $type;
+    }
+
+    /**
+     * @param  array<int, string>  $targetModels
+     */
+    protected function targetModelForType(mixed $type, array $targetModels): ?string
+    {
+        if (! is_string($type)) {
+            return null;
+        }
+
+        $model = $this->modelForType($type);
+
+        foreach ($targetModels as $targetModel) {
+            // getMorphClass() also covers a model that names its own type.
+            if ($model === $targetModel || $type === (new $targetModel)->getMorphClass()) {
+                return $targetModel;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -776,19 +864,20 @@ class PayloadBuilder
         $this->validateBlockContentLocales($content, $locales, $path);
         $this->assertCurrentBlockId($block['id'] ?? null, $path);
         $content = $this->keepUnsentBlockLocales($content, $block['id'] ?? null, [$type, $component], $locales);
+        $schema = $this->blockSchema->describeBlock($type);
 
         $built = [
             'id' => $this->resolveBlockId($block['id'] ?? null, $existingBlockIds, $path),
             'type' => $component,
             'editor_name' => $editor,
             'content' => $content,
-            'medias' => $this->buildBlockMedias($block['medias'] ?? [], $type, $path),
-            'browsers' => $this->buildBlockBrowsers($block['browsers'] ?? [], $type, $path),
+            'medias' => $this->buildBlockMedias($block['medias'] ?? [], $schema, "block \"{$type}\"", $path),
+            'browsers' => $this->buildBlockBrowsers($block['browsers'] ?? [], $schema, "block \"{$type}\"", $path),
             'blocks' => [],
         ];
 
         foreach ($block['children'] ?? [] as $childKey => $children) {
-            $built['blocks'][$childKey] = $this->buildChildren($children, (string) $childKey, $type, $locales, $existingBlockIds, "{$path}.children.{$childKey}");
+            $built['blocks'][$childKey] = $this->buildChildren($children, (string) $childKey, $schema, $locales, $existingBlockIds, "{$path}.children.{$childKey}");
         }
 
         return $built;
@@ -839,9 +928,11 @@ class PayloadBuilder
     }
 
     /**
+     * @param  array<string, mixed>|null  $schema  of the block or repeater the images belong to
+     * @param  string  $owner  names that block or repeater in an error, e.g. repeater "slides"
      * @return array<string, array<int, array<string, mixed>>>
      */
-    protected function buildBlockMedias(mixed $medias, string $blockType, string $path): array
+    protected function buildBlockMedias(mixed $medias, ?array $schema, string $owner, string $path): array
     {
         if (! is_array($medias)) {
             $this->errors[] = "\"{$path}\" medias must be an object of role => [media ids].";
@@ -849,12 +940,12 @@ class PayloadBuilder
             return [];
         }
 
-        $roles = $this->blockSchema->mediaRolesFor($blockType);
+        $roles = $this->blockSchema->mediaRoles($schema);
         $built = [];
 
         foreach ($medias as $role => $items) {
             if (! array_key_exists($role, $roles)) {
-                $this->errors[] = "\"{$path}\": block \"{$blockType}\" has no media role \"{$role}\". Allowed: ".(implode(', ', array_keys($roles)) ?: '(none)').'.';
+                $this->errors[] = "\"{$path}\": {$owner} has no media role \"{$role}\". Allowed: ".(implode(', ', array_keys($roles)) ?: '(none)').'.';
 
                 continue;
             }
@@ -866,9 +957,11 @@ class PayloadBuilder
     }
 
     /**
+     * @param  array<string, mixed>|null  $schema  of the block or repeater the links belong to; null when it has no form to read
+     * @param  string  $owner  names that block or repeater in an error, e.g. repeater "slides"
      * @return array<string, array<int, array<string, mixed>>>
      */
-    protected function buildBlockBrowsers(mixed $browsers, string $blockType, string $path): array
+    protected function buildBlockBrowsers(mixed $browsers, ?array $schema, string $owner, string $path): array
     {
         if (! is_array($browsers)) {
             $this->errors[] = "\"{$path}\" browsers must be an object of name => [ids].";
@@ -876,17 +969,17 @@ class PayloadBuilder
             return [];
         }
 
-        $targets = $this->blockSchema->browserTargetsFor($blockType);
+        $targets = $this->blockSchema->browserTargets($schema);
         $built = [];
 
         foreach ($browsers as $name => $items) {
-            if (! array_key_exists($name, $targets)) {
-                $this->errors[] = "\"{$path}\": block \"{$blockType}\" has no browser \"{$name}\". Allowed: ".(implode(', ', array_keys($targets)) ?: '(none)').'.';
+            if ($schema !== null && ! array_key_exists($name, $targets)) {
+                $this->errors[] = "\"{$path}\": {$owner} has no browser \"{$name}\". Allowed: ".(implode(', ', array_keys($targets)) ?: '(none)').'.';
 
                 continue;
             }
 
-            $built[$name] = $this->normalizeBrowserItems($items, $targets[$name], "{$path}.browsers.{$name}");
+            $built[$name] = $this->normalizeBrowserItems($items, $targets[$name] ?? [], "{$path}.browsers.{$name}", $this->storedLinks[$name] ?? []);
         }
 
         return $built;
@@ -898,15 +991,17 @@ class PayloadBuilder
      *  - nested block-editor children: real, typed blocks chosen from the
      *    block's BlockEditor field (e.g. a case slide's "content");
      *  - inline-repeater items: homogeneous rows (e.g. "answers", "cards").
-     * The key is classified against the parent block's reflected schema, with
-     * a "does each item carry a type?" fallback for depths the schema can't
-     * describe (e.g. a repeater nested inside a repeater). Recurses to any depth.
+     * The key is classified against the parent's reflected schema, a block's or
+     * a repeater's, with a "does each item carry a block type?" fallback for a
+     * parent whose form doesn't list the key (e.g. a block written as a Blade
+     * file). Recurses to any depth.
      *
+     * @param  array<string, mixed>|null  $parentSchema
      * @param  array<int, string>  $locales
      * @param  array<int, int>  $existingBlockIds
      * @return array<int, array<string, mixed>>
      */
-    protected function buildChildren(mixed $children, string $childKey, string $parentSchemaName, array $locales, array $existingBlockIds, string $path): array
+    protected function buildChildren(mixed $children, string $childKey, ?array $parentSchema, array $locales, array $existingBlockIds, string $path): array
     {
         if (! is_array($children)) {
             $this->errors[] = "\"{$path}\" must be an array of child blocks.";
@@ -914,30 +1009,26 @@ class PayloadBuilder
             return [];
         }
 
-        $schema = $this->blockSchema->describeBlock($parentSchemaName) ?? [];
-
-        $nestedEditors = [];
-        foreach ($schema['nested_editors'] ?? [] as $editor) {
-            $nestedEditors[$editor['name']] = $editor['allowed_blocks'];
+        foreach ($parentSchema['nested_editors'] ?? [] as $editor) {
+            if ($editor['name'] === $childKey) {
+                return $this->buildNestedEditorChildren($children, $childKey, $editor['allowed_blocks'], $locales, $existingBlockIds, $path);
+            }
         }
 
-        $repeaterKeys = array_map(fn ($repeater) => $repeater['key'], $schema['repeaters'] ?? []);
+        $isRepeater = in_array($childKey, array_column($parentSchema['repeaters'] ?? [], 'key'), true);
 
-        if (array_key_exists($childKey, $nestedEditors)) {
-            return $this->buildNestedEditorChildren($children, $childKey, $nestedEditors[$childKey], $locales, $existingBlockIds, $path);
+        if (! $isRepeater) {
+            // get_content gives a repeater's rows a type too, so a type only
+            // makes the children blocks when it isn't a repeater's.
+            $first = Arr::first($children);
+            $type = is_array($first) ? ($first['type'] ?? null) : null;
+
+            $isRepeater = $type === null || (is_string($type) && $this->blockSchema->isRepeater($type));
         }
 
-        if (in_array($childKey, $repeaterKeys, true)) {
-            return $this->buildRepeaterChildren($children, $childKey, $locales, $existingBlockIds, $path);
-        }
-
-        // Fallback for depths reflection can't classify: typed items are nested
-        // blocks, untyped items are repeater rows.
-        $first = $children[array_key_first($children)] ?? null;
-
-        return is_array($first) && isset($first['type'])
-            ? $this->buildNestedEditorChildren($children, $childKey, null, $locales, $existingBlockIds, $path)
-            : $this->buildRepeaterChildren($children, $childKey, $locales, $existingBlockIds, $path);
+        return $isRepeater
+            ? $this->buildRepeaterChildren($children, $childKey, $this->blockSchema->repeaterSchemaFor($parentSchema, $childKey), $locales, $existingBlockIds, $path)
+            : $this->buildNestedEditorChildren($children, $childKey, null, $locales, $existingBlockIds, $path);
     }
 
     /**
@@ -989,6 +1080,7 @@ class PayloadBuilder
             $this->validateBlockContentLocales($content, $locales, "{$path}[{$index}]");
             $this->assertCurrentBlockId($child['id'] ?? null, "{$path}[{$index}]");
             $content = $this->keepUnsentBlockLocales($content, $child['id'] ?? null, [$type, $component], $locales);
+            $schema = $this->blockSchema->describeBlock($type);
 
             $node = [
                 'id' => $this->resolveBlockId($child['id'] ?? null, $existingBlockIds, "{$path}[{$index}]"),
@@ -997,13 +1089,13 @@ class PayloadBuilder
                 // block list rather than the repeater list.
                 'is_repeater' => false,
                 'content' => $content,
-                'medias' => $this->buildBlockMedias($child['medias'] ?? [], $type, "{$path}[{$index}]"),
-                'browsers' => $this->buildBlockBrowsers($child['browsers'] ?? [], $type, "{$path}[{$index}]"),
+                'medias' => $this->buildBlockMedias($child['medias'] ?? [], $schema, "block \"{$type}\"", "{$path}[{$index}]"),
+                'browsers' => $this->buildBlockBrowsers($child['browsers'] ?? [], $schema, "block \"{$type}\"", "{$path}[{$index}]"),
                 'blocks' => [],
             ];
 
             foreach ($child['children'] ?? [] as $grandKey => $grandChildren) {
-                $node['blocks'][$grandKey] = $this->buildChildren($grandChildren, (string) $grandKey, $type, $locales, $existingBlockIds, "{$path}[{$index}].children.{$grandKey}");
+                $node['blocks'][$grandKey] = $this->buildChildren($grandChildren, (string) $grandKey, $schema, $locales, $existingBlockIds, "{$path}[{$index}].children.{$grandKey}");
             }
 
             $built[] = $node;
@@ -1016,11 +1108,12 @@ class PayloadBuilder
      * Build inline-repeater item rows under one repeater key.
      *
      * @param  array<int, mixed>  $children
+     * @param  array<string, mixed>|null  $schema  the repeater's own schema, null when it has no form to read
      * @param  array<int, string>  $locales
      * @param  array<int, int>  $existingBlockIds
      * @return array<int, array<string, mixed>>
      */
-    protected function buildRepeaterChildren(array $children, string $childKey, array $locales, array $existingBlockIds, string $path): array
+    protected function buildRepeaterChildren(array $children, string $childKey, ?array $schema, array $locales, array $existingBlockIds, string $path): array
     {
         try {
             $component = $this->blockSchema->repeaterComponentFor($childKey);
@@ -1051,15 +1144,15 @@ class PayloadBuilder
                 'id' => $this->resolveBlockId($child['id'] ?? null, $existingBlockIds, "{$path}[{$index}]"),
                 'type' => $component,
                 'content' => $content,
-                'medias' => $this->buildBlockMedias($child['medias'] ?? [], $component, "{$path}[{$index}]"),
-                'browsers' => [],
+                'medias' => $this->buildBlockMedias($child['medias'] ?? [], $schema, "repeater \"{$childKey}\"", "{$path}[{$index}]"),
+                'browsers' => $this->buildBlockBrowsers($child['browsers'] ?? [], $schema, "repeater \"{$childKey}\"", "{$path}[{$index}]"),
                 'blocks' => [],
             ];
 
             // Repeater items may themselves contain nested repeaters
-            // (e.g. table rows -> cells).
+            // (e.g. table rows -> cells) and nested block editors.
             foreach ($child['children'] ?? [] as $grandKey => $grandChildren) {
-                $node['blocks'][$grandKey] = $this->buildChildren($grandChildren, (string) $grandKey, $childKey, $locales, $existingBlockIds, "{$path}[{$index}].children.{$grandKey}");
+                $node['blocks'][$grandKey] = $this->buildChildren($grandChildren, (string) $grandKey, $schema, $locales, $existingBlockIds, "{$path}[{$index}].children.{$grandKey}");
             }
 
             $built[] = $node;
