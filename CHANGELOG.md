@@ -2,7 +2,7 @@
 
 Notable changes to `yotech-ai/twill-cms-ai-assistant`. Releases before 1.3.0 are described on the [GitHub releases page](https://github.com/Yotech-AI/Twill-AI-Assistant/releases).
 
-## 1.6.0 (unreleased)
+## 1.6.0 (2026-12-22)
 
 ### Added
 
