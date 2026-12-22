@@ -264,6 +264,32 @@ class PromptComposer
     }
 
     /**
+     * How a block's files, and a role's images, are sent per language. Files
+     * are stored per language on every site; images only where the site turned
+     * that on, and anywhere else an object per language is refused.
+     */
+    public function perLanguageNote(): string
+    {
+        $default = (string) config('app.locale', 'en');
+        $imagesPerLanguage = (bool) config('twill.media_library.translated_form_fields', false);
+
+        if (! $this->isMultilingual()) {
+            return 'Send a role as a plain list of ids. get_content returns '
+                .($imagesPerLanguage ? 'files and images' : 'files')
+                .' keyed by locale, and that form is accepted too.';
+        }
+
+        $example = fn (string $role, int $id): string => json_encode([$role => collect(array_slice($this->locales(), 0, 2))
+            ->mapWithKeys(fn (string $locale, int $index) => [$locale => [$id + $index]])
+            ->all()]);
+
+        return 'A file role can differ per language: '.$example('<file role>', 12).'. A plain list is the whole role, stored under "'.$default.'". '
+            .($imagesPerLanguage
+                ? 'This site sets images per language too, in the same form: '.$example('<media role>', 55).'.'
+                : 'Images are the same in every language on this site: always send a plain list.');
+    }
+
+    /**
      * How to use the SEO tools, when they exist.
      *
      * Returns an empty string without the Suite, so nothing SEO-related ever
@@ -336,6 +362,7 @@ class PromptComposer
             : 'Translated fields are objects keyed by locale; this site has one, so they look like {"'.$this->primaryLocale().'": "..."}.';
 
         $plainFieldNote = $this->plainFieldModuleNote();
+        $perLanguageNote = $this->perLanguageNote();
 
         $generated = <<<MARKDOWN
         You are connected to the Twill CMS of {$site}. These tools let you read the
@@ -345,8 +372,10 @@ class PromptComposer
         - Everything you create or update is a DRAFT. You cannot publish, and you must
           never tell the user something is live.
         - You cannot delete anything — no such tool exists. Deletion is human-only.
-        - Never invent module, field, block or media names, or media ids. Every name and
-          id must come from a tool result.
+        - Never invent module, field, block or media names, or media or file ids. Every
+          name and id must come from a tool result.
+        - Images and files can only be picked from the site's libraries (search_media,
+          search_files). You cannot upload any.
 
         # Workflow
         1. Call list_modules for the available modules and site locales.
@@ -361,8 +390,12 @@ class PromptComposer
         - A block's child content goes under "children", keyed by name: a REPEATER key
           takes untyped items ({"content": {...}}), a NESTED EDITOR key takes full typed
           blocks ({"type": "...", "content": {...}}).
-        - A repeater item takes its own "medias" and "browsers", as list_blocks shows them
-          under that repeater.
+        - A repeater item takes its own "medias" and "browsers", and its own "files", as
+          list_blocks shows them under that repeater.
+        - A role under "media_roles" takes media ids, in "medias". A role under "file_roles",
+          e.g. an SVG icon, takes file ids, in "files". {$perLanguageNote}
+        - In update_content, a block sent with its id keeps every image, file and link you
+          leave out. An empty list removes them.
         - A field that lists "options" takes only one of those values.
         - A block may only appear where the schema's allowed list permits it.
         - Do not place the same block type twice in a row; merge that content into one

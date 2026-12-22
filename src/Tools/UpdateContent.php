@@ -12,6 +12,7 @@ use TwillAi\Exceptions\TwillAiException;
 use TwillAi\Seo\PublishedEditPolicy;
 use TwillAi\Services\ModuleRegistry;
 use TwillAi\Services\PayloadBuilder;
+use TwillAi\Services\PromptComposer;
 use TwillAi\Tools\Concerns\HandlesToolErrors;
 
 class UpdateContent implements Tool
@@ -21,6 +22,7 @@ class UpdateContent implements Tool
     public function __construct(
         protected ModuleRegistry $registry,
         protected PayloadBuilder $builder,
+        protected PromptComposer $prompts,
     ) {}
 
     public function name(): string
@@ -30,11 +32,17 @@ class UpdateContent implements Tool
 
     public function description(): Stringable|string
     {
-        return <<<'DESC'
+        $perLanguageNote = $this->prompts->perLanguageNote();
+
+        return <<<DESC
 Update an existing entry. Same payload shape as create_content, but PARTIAL: only the sections you include change.
 - "fields": merged per field (send only the fields you change). A translated field is merged per locale: every locale you leave out keeps its current text, so send only the locales you change. A locale sent as "" or null is cleared.
 - "medias" / "browsers" / "sync": merged per key (sending a key replaces that key's list; an empty list clears it).
+- An image that is already in a role keeps its crops and custom texts when you send only its id, on the entry and in a block. To change a text, send {"id": 55, "metadatas": {"altText": "..."}}; the texts and languages you leave out stay, and null goes back to the media library's text.
 - "blocks": merged per EDITOR — when you include an editor, send the FULL list of blocks it should end up with (the whole tree for that editor is rebuilt). Always call get_content first and start from its blocks: keep the blocks you want, edit their content, drop the ones you want removed, and add new ones. Keep each existing block's "id" (children too): a block sent with its id keeps the locales you leave out of its translated fields, as "fields" does. A block without an id is new, so send every locale for it. Ids change with every update, so call get_content again before the next one.
+- A block's "medias", "files" and "browsers": a block sent with its id keeps what you leave out, whether that is a whole section, one role or browser, or one language of a role. An empty list (or {}) clears what it stands for, so send one only to remove something. A block without an id gets only what you send. "children" is always the full list: a child you leave out is removed.
+- {$perLanguageNote}
+- The entry's own files are never changed; you cannot set them.
 You can never change the publish state, and that includes which languages are active: "locales" is ignored on update and every language stays on or off as it is. Updating entries that are already published is refused unless the site enabled it — propose changes to the user instead.
 Returns the entry id and edit_url.
 DESC;
