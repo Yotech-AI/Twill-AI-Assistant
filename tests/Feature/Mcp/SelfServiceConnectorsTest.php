@@ -124,10 +124,29 @@ it('refuses to register a redirect URI that OAuth 2.1 does not allow', function 
     'plain http off loopback' => 'http://example.com/cb',
     'javascript' => 'javascript:alert(1)',
     'a fragment' => 'https://claude.ai/api/mcp/auth_callback#x',
+    'credentials' => 'https://user:secret@claude.ai/api/mcp/auth_callback',
+    'data' => 'data://text/html,x',
+]);
+
+it('registers the web and loopback redirect URIs OAuth 2.1 allows', function (string $redirectUri) {
+    registerApp($redirectUri)->assertSuccessful()->assertJson(['redirect_uris' => [$redirectUri]]);
+})->with([
+    'https' => 'https://chat.mistral.ai/connector/callback',
+    'https on a port' => 'https://app.example:8443/callback',
+    'localhost' => 'http://localhost:33418/callback',
+    'loopback IPv4' => 'http://127.0.0.1/callback',
+    'loopback IPv6' => 'http://[::1]:33418/callback',
 ]);
 
 it('registers a desktop app on its private-use scheme', function () {
     registerApp('cursor://anysphere.cursor-mcp/oauth/callback', 'Cursor')->assertSuccessful();
+})->skip(! defined(Registrar::class.'::OAUTH_SCOPE'), 'laravel/mcp 0.5 accepts only http and https redirect URIs.');
+
+it('refuses a private-use scheme without a host', function () {
+    registerApp('com.example.app://callback', 'Example')->assertSuccessful();
+    registerApp('com.example.app:/callback', 'Example')
+        ->assertStatus(400)
+        ->assertJson(['error' => 'invalid_redirect_uri']);
 })->skip(! defined(Registrar::class.'::OAUTH_SCOPE'), 'laravel/mcp 0.5 accepts only http and https redirect URIs.');
 
 it('sends a guest to the Twill login and back to the same approval screen', function () {
