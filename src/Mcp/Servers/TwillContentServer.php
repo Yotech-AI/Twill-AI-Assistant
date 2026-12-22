@@ -13,6 +13,7 @@ use TwillAi\Mcp\Tools\GetSeo;
 use TwillAi\Mcp\Tools\ListBlocks;
 use TwillAi\Mcp\Tools\ListModules;
 use TwillAi\Mcp\Tools\SearchContent;
+use TwillAi\Mcp\Tools\SearchFiles;
 use TwillAi\Mcp\Tools\SearchMedia;
 use TwillAi\Mcp\Tools\UpdateContent;
 use TwillAi\Mcp\Tools\UpdateSeo;
@@ -48,6 +49,7 @@ class TwillContentServer extends Server
         SearchContent::class,
         GetContent::class,
         SearchMedia::class,
+        SearchFiles::class,
         CreateContent::class,
         UpdateContent::class,
     ];
@@ -75,7 +77,7 @@ class TwillContentServer extends Server
      * Separate from the $tools default because the SEO gate is only decided at
      * boot, and because `mcp:doctor` needs the same answer WITHOUT constructing
      * a server — it has no Transport. It used to read the property default by
-     * reflection, so it reported eight tools on a site exposing eleven and
+     * reflection, so it reported nine tools on a site exposing twelve and
      * never resolve-checked the three it could not see.
      *
      * @return array<int, class-string>
@@ -84,7 +86,7 @@ class TwillContentServer extends Server
     {
         $tools = (new ReflectionProperty(static::class, 'tools'))->getDefaultValue();
 
-        // A connector on a site without the Suite sees exactly the eight
+        // A connector on a site without the Suite sees exactly the nine
         // content tools.
         if (app(SeoBridgeContract::class)->available()) {
             $tools = array_merge($tools, [

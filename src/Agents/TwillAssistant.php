@@ -24,6 +24,7 @@ use TwillAi\Tools\GetSeo;
 use TwillAi\Tools\ListBlocks;
 use TwillAi\Tools\ListModules;
 use TwillAi\Tools\SearchContent;
+use TwillAi\Tools\SearchFiles;
 use TwillAi\Tools\SearchMedia;
 use TwillAi\Tools\UpdateContent;
 use TwillAi\Tools\UpdateSeo;
@@ -181,6 +182,7 @@ PROMPT;
             app(GetModuleSchema::class),
             app(ListBlocks::class),
             app(SearchMedia::class),
+            app(SearchFiles::class),
             app(UseAttachmentAsMedia::class),
             app(SearchContent::class),
             app(GetContent::class),
