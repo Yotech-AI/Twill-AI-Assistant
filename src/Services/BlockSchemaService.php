@@ -4,19 +4,29 @@ namespace TwillAi\Services;
 
 use A17\Twill\Facades\TwillBlocks;
 use A17\Twill\Services\Blocks\Block as BlockDefinition;
+use A17\Twill\Services\Forms\Columns;
+use A17\Twill\Services\Forms\Fields\Traits\HasOptions;
 use A17\Twill\Services\Forms\InlineRepeater;
+use A17\Twill\Services\Forms\Option;
 use A17\Twill\TwillBlocks as TwillBlocksManager;
+use A17\Twill\View\Components\Blocks\TwillBlockComponent;
+use Closure;
 use ReflectionObject;
 use Throwable;
 use TwillAi\Exceptions\TwillAiException;
+use UnexpectedValueException;
 
 /**
  * Reflects Twill component blocks (TwillBlockComponent::getForm()) into a
  * machine-readable schema the AI agent can reason about: field names, types,
- * translatability, media roles, browser targets and inline repeaters.
+ * translatability, options, media roles, browser targets and inline repeaters.
+ * A repeater is described with the same keys as a block, to any depth.
  */
 class BlockSchemaService
 {
+    /** A field with more options than this lists the first ones and the total. */
+    protected const MAX_LISTED_OPTIONS = 250;
+
     /** @var array<string, array<string, mixed>> */
     protected array $cache = [];
 
@@ -117,24 +127,59 @@ class BlockSchemaService
             return null;
         }
 
-        $schema = [
+        return $this->cache[$name] = [
             'block' => $definition->name,
             'title' => (string) $definition->title,
-            'fields' => [],
-            'media_roles' => [],
-            'browsers' => [],
-            'repeaters' => [],
-            // Nested block editors (a BlockEditor field inside this block's
-            // form): each holds child blocks chosen from an allowed list, sent
-            // under the matching key in a block's "children".
-            'nested_editors' => [],
+            ...$this->describeForm($this->formFieldsFor($definition)),
         ];
+    }
 
-        foreach ($this->formFieldsFor($definition) as $field) {
-            $this->applyFieldToSchema($field, $schema);
+    /**
+     * Describe a repeater by its child key alone. Twill keeps one definition
+     * per repeater name for the whole site, so when two blocks use the same
+     * name this is only one of them: prefer repeaterSchemaFor() when the parent
+     * is known. Null when no such repeater is registered, or when it is a Blade
+     * file, which has no form to read.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function describeRepeater(string $childKey): ?array
+    {
+        $definition = $this->findRepeater($childKey);
+
+        if (! $definition || (! $definition->inlineRepeater && ! $definition->componentClass)) {
+            return null;
         }
 
-        return $this->cache[$name] = $schema;
+        return $this->describeBlock($definition->name);
+    }
+
+    /**
+     * The schema of the repeater under one child key of a described block or
+     * repeater, falling back to the site-wide definition of that name when the
+     * parent's own schema does not list it.
+     *
+     * @param  array<string, mixed>|null  $parentSchema
+     * @return array<string, mixed>|null
+     */
+    public function repeaterSchemaFor(?array $parentSchema, string $childKey): ?array
+    {
+        foreach ($parentSchema['repeaters'] ?? [] as $repeater) {
+            if ($repeater['key'] === $childKey) {
+                return $repeater;
+            }
+        }
+
+        return $this->describeRepeater($childKey);
+    }
+
+    /**
+     * Whether a stored block type (e.g. dynamic-repeater-faq_items) is a
+     * repeater's row rather than a block.
+     */
+    public function isRepeater(string $type): bool
+    {
+        return $this->findDefinition($type)?->type === BlockDefinition::TYPE_REPEATER;
     }
 
     public function blockExists(string $name): bool
@@ -163,18 +208,10 @@ class BlockSchemaService
      */
     public function repeaterComponentFor(string $childKey): string
     {
-        $this->syncDynamicRepeaters();
+        $repeater = $this->findRepeater($childKey);
 
-        $candidates = [$childKey, 'dynamic-repeater-'.$childKey];
-
-        foreach ($candidates as $candidate) {
-            $repeater = TwillBlocks::getRepeaters()->first(
-                fn (BlockDefinition $definition) => $definition->name === $candidate
-            );
-
-            if ($repeater) {
-                return $repeater->component;
-            }
+        if ($repeater) {
+            return $repeater->component;
         }
 
         throw new TwillAiException(
@@ -189,23 +226,36 @@ class BlockSchemaService
      */
     public function browserTargetsFor(string $blockName): array
     {
-        $schema = $this->describeBlock($blockName) ?? [];
-
-        return collect($schema['browsers'] ?? [])
-            ->mapWithKeys(fn (array $browser) => [$browser['name'] => $browser['models']])
-            ->all();
+        return $this->browserTargets($this->describeBlock($blockName));
     }
 
     /**
-     * @return array<string, array<int, string>>
+     * @return array<string, array<string, mixed>>
      */
     public function mediaRolesFor(string $blockName): array
     {
-        $schema = $this->describeBlock($blockName) ?? [];
+        return $this->mediaRoles($this->describeBlock($blockName));
+    }
 
-        return collect($schema['media_roles'] ?? [])
-            ->mapWithKeys(fn (array $role) => [$role['name'] => $role])
-            ->all();
+    /**
+     * browserTargetsFor(), for a schema already at hand: a block's or one of
+     * its repeaters'.
+     *
+     * @param  array<string, mixed>|null  $schema
+     * @return array<string, array<int, string>>
+     */
+    public function browserTargets(?array $schema): array
+    {
+        return array_column($schema['browsers'] ?? [], 'models', 'name');
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $schema
+     * @return array<string, array<string, mixed>>
+     */
+    public function mediaRoles(?array $schema): array
+    {
+        return array_column($schema['media_roles'] ?? [], null, 'name');
     }
 
     protected function findDefinition(string $name): ?BlockDefinition
@@ -217,6 +267,27 @@ class BlockSchemaService
         ) ?? TwillBlocks::getRepeaters()->first(
             fn (BlockDefinition $definition) => $definition->name === $name
         );
+    }
+
+    /**
+     * Find a repeater by its child key: a registered one carries that name, an
+     * inline one is registered as dynamic-repeater-<key>.
+     */
+    protected function findRepeater(string $childKey): ?BlockDefinition
+    {
+        $this->syncDynamicRepeaters();
+
+        $repeaters = TwillBlocks::getRepeaters();
+
+        foreach ([$childKey, 'dynamic-repeater-'.$childKey] as $name) {
+            $repeater = $repeaters->first(fn (BlockDefinition $definition) => $definition->name === $name);
+
+            if ($repeater) {
+                return $repeater;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -249,6 +320,11 @@ class BlockSchemaService
      */
     protected function formFieldsFor(BlockDefinition $definition): array
     {
+        // An inline repeater has no component class: its form is the repeater.
+        if ($definition->inlineRepeater) {
+            return $this->repeaterFields($definition->inlineRepeater);
+        }
+
         $componentClass = $definition->componentClass ?? null;
 
         if (! $componentClass || ! class_exists($componentClass)) {
@@ -263,6 +339,40 @@ class BlockSchemaService
         }
 
         return $this->flattenFormItems($form->all());
+    }
+
+    /**
+     * @return array<int, object>
+     */
+    protected function repeaterFields(InlineRepeater $repeater): array
+    {
+        return $this->flattenFormItems($this->extractProperties($repeater)['fields'] ?? []);
+    }
+
+    /**
+     * Describe the fields of one form, a block's or a repeater's.
+     *
+     * @param  array<int, object>  $fields
+     * @return array<string, array<int, array<string, mixed>>>
+     */
+    protected function describeForm(array $fields): array
+    {
+        $schema = [
+            'fields' => [],
+            'media_roles' => [],
+            'browsers' => [],
+            'repeaters' => [],
+            // Nested block editors (a BlockEditor field inside this form):
+            // each holds child blocks chosen from an allowed list, sent under
+            // the matching key in "children".
+            'nested_editors' => [],
+        ];
+
+        foreach ($fields as $field) {
+            $this->applyFieldToSchema($field, $schema);
+        }
+
+        return $schema;
     }
 
     /**
@@ -285,10 +395,18 @@ class BlockSchemaService
                 continue;
             }
 
+            if ($item instanceof Columns) {
+                foreach ([$item->left, $item->middle, $item->right] as $column) {
+                    $fields = array_merge($fields, $this->flattenFormItems($column ?? []));
+                }
+
+                continue;
+            }
+
             $properties = $this->extractProperties($item);
             $nested = $properties['fields'] ?? null;
 
-            // Containers (fieldsets, columns) expose nested fields; flatten them.
+            // Containers (fieldsets) expose nested fields; flatten them.
             if (is_iterable($nested) && ! isset($properties['name'])) {
                 $fields = array_merge($fields, $this->flattenFormItems($nested));
 
@@ -313,21 +431,10 @@ class BlockSchemaService
         $name = $properties['name'] ?? null;
 
         if ($field instanceof InlineRepeater) {
-            $childFields = [];
-            $repeaterFields = $properties['fields'] ?? [];
-
-            foreach ($this->flattenFormItems(is_iterable($repeaterFields) ? $repeaterFields : []) as $childField) {
-                $childProperties = $this->extractProperties($childField);
-
-                if (isset($childProperties['name'])) {
-                    $childFields[] = $this->describeSimpleField($childField, $childProperties);
-                }
-            }
-
             $schema['repeaters'][] = [
                 'key' => $name,
                 'label' => $this->stringOrNull($properties['label'] ?? null),
-                'fields' => $childFields,
+                ...$this->describeForm($this->repeaterFields($field)),
             ];
 
             return;
@@ -369,7 +476,7 @@ class BlockSchemaService
             case 'BlockEditor':
                 $schema['nested_editors'][] = [
                     'name' => $name,
-                    'allowed_blocks' => array_values($properties['blocks'] ?? []),
+                    'allowed_blocks' => $this->allowedBlocks($properties),
                 ];
 
                 return;
@@ -392,12 +499,7 @@ class BlockSchemaService
             'translatable' => (bool) ($properties['translated'] ?? $properties['translatable'] ?? false),
         ];
 
-        if (! empty($properties['options'])) {
-            $described['options'] = collect($properties['options'])
-                ->map(fn ($option) => is_array($option) ? ($option['value'] ?? $option) : $option)
-                ->values()
-                ->all();
-        }
+        $described += $this->describeOptions($field, $properties['options'] ?? null);
 
         if (isset($properties['default']) && (is_scalar($properties['default']) || is_array($properties['default']))) {
             $described['default'] = $properties['default'];
@@ -408,6 +510,90 @@ class BlockSchemaService
         }
 
         return $described;
+    }
+
+    /**
+     * The choices of a field with Twill's HasOptions trait (Select, Radios,
+     * Checkboxes, MultiSelect). Other fields use the word for something else:
+     * a Wysiwyg's options are its editor's settings.
+     *
+     * A closure runs the site's own code, so one that fails leaves the options
+     * out rather than taking the whole block list down with it.
+     *
+     * @return array{options?: array<int, array<string, mixed>>, options_total?: int}
+     */
+    protected function describeOptions(object $field, mixed $options): array
+    {
+        if (! in_array(HasOptions::class, class_uses_recursive($field), true)) {
+            return [];
+        }
+
+        $listed = [];
+        $total = 0;
+
+        try {
+            $options = $options instanceof Closure ? $options() : $options;
+
+            if (! is_iterable($options)) {
+                return [];
+            }
+
+            foreach ($options as $key => $option) {
+                if (++$total <= self::MAX_LISTED_OPTIONS) {
+                    $listed[] = $this->describeOption($option, $key);
+                }
+            }
+        } catch (Throwable) {
+            return [];
+        }
+
+        return ['options' => $listed] + ($total > self::MAX_LISTED_OPTIONS ? ['options_total' => $total] : []);
+    }
+
+    /**
+     * One option in any form Twill takes: an Option, an array holding its value,
+     * label and selectable (named, or in that order), or value => label.
+     *
+     * @return array{value: int|string, label: string, selectable?: false}
+     */
+    protected function describeOption(mixed $option, int|string $key): array
+    {
+        $parts = match (true) {
+            $option instanceof Option => $option->toArray(),
+            is_array($option) => $option,
+            default => ['value' => $key, 'label' => $option],
+        };
+
+        $value = $parts['value'] ?? $parts[0]
+            ?? throw new UnexpectedValueException('An option has no value.');
+        $label = $this->stringOrNull($parts['label'] ?? $parts[1] ?? null) ?? (string) $value;
+        $selectable = (bool) ($parts['selectable'] ?? $parts[2] ?? true);
+
+        return ['value' => $value, 'label' => $label] + ($selectable ? [] : ['selectable' => false]);
+    }
+
+    /**
+     * The block names a nested editor takes. Twill also accepts class names in
+     * that list, and an editor without a list takes every block it does not
+     * exclude.
+     *
+     * @param  array<string, mixed>  $properties
+     * @return array<int, string>
+     */
+    protected function allowedBlocks(array $properties): array
+    {
+        $blocks = array_values($properties['blocks'] ?? []);
+
+        if ($blocks === []) {
+            return collect(generate_list_of_available_blocks([], [], false, $properties['excludeBlocks'] ?? []))
+                ->pluck('name')
+                ->all();
+        }
+
+        return array_map(
+            fn ($block) => is_subclass_of($block, TwillBlockComponent::class) ? $block::getBlockIdentifier() : $block,
+            $blocks
+        );
     }
 
     /**
