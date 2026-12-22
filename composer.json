@@ -50,6 +50,16 @@
   "config": {
     "allow-plugins": {
       "pestphp/pest-plugin": true
+    },
+    "policy": {
+      "advisories": {
+        "ignore-id": {
+          "PKSA-5q4v-xk3h-245g": "laravel/mcp, insecure OAuth redirect: fixed in 0.9.6, but CI still tests the supported 0.5 series.",
+          "PKSA-88pq-9bwm-q4nh": "laravel/mcp, OAuth discovery of its MCP client: this package only uses the server.",
+          "PKSA-dy2g-9q4m-kp74": "laravel/mcp, redirects followed by its MCP client: this package only uses the server.",
+          "PKSA-q4kk-fdbg-szk2": "laravel/ai, no size limit on remote attachments: fixed in 0.11.3, but CI still tests the supported 0.3 and 0.10 series."
+        }
+      }
     }
   },
   "minimum-stability": "stable",
