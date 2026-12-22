@@ -68,7 +68,14 @@ DESC;
 
             $fields = $this->builder->buildForCreate($module, $payload);
 
-            $entry = $this->registry->repository($module)->create($fields);
+            $repository = $this->registry->repository($module);
+
+            // The agent can't set the entry's own files. Without this, Twill
+            // would store an image of the entry as a file too when its role is
+            // also in twill.block_editor.files.
+            $repository->addIgnoreFieldsBeforeSave(['files']);
+
+            $entry = $repository->create($fields);
 
             return [
                 'created' => true,
