@@ -27,7 +27,7 @@ class GetContent implements Tool
 
     public function description(): Stringable|string
     {
-        return 'Read one entry in full: fields per locale, slugs, medias, browsers, sync relations and the complete blocks tree (with block ids). Always call this before update_content and reuse the returned structure (keep block "id" values) as the base for your changes.';
+        return 'Read one entry in full: fields per locale, slugs, medias (with their crops and custom texts), browsers, sync relations and the complete blocks tree (with block ids, and each block\'s own medias, files and browsers). Always call this before update_content and reuse the returned structure (keep block "id" values) as the base for your changes.';
     }
 
     public function handle(Request $request): Stringable|string

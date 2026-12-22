@@ -22,7 +22,7 @@ class SearchMedia implements Tool
 
     public function description(): Stringable|string
     {
-        return 'Search the Twill media library for existing images by alt text, caption or filename. Returns media ids to use in "medias" payload sections. You can only pick existing images — you cannot upload or generate new ones.';
+        return 'Search the Twill media library for existing images by alt text, caption or filename. Returns media ids to use in "medias" payload sections, of an entry, a block or a repeater item. For a role under "file_roles" in list_blocks, such as an SVG icon, use search_files instead. You can only pick existing images — you cannot upload or generate new ones.';
     }
 
     public function handle(Request $request): Stringable|string

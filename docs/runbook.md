@@ -91,7 +91,8 @@ delete.
 ## Is it Cowork, or is it us?
 
 Run `php artisan mcp:doctor` first. It reports the endpoint, its middleware, whether
-all eight tools resolve, and every client with its token count and attribution.
+all nine tools resolve (twelve with the SEO Suite), and every client with its token
+count and attribution.
 
 | Symptom | Likely cause |
 |---|---|

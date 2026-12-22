@@ -19,7 +19,8 @@ use UnexpectedValueException;
 /**
  * Reflects Twill component blocks (TwillBlockComponent::getForm()) into a
  * machine-readable schema the AI agent can reason about: field names, types,
- * translatability, options, media roles, browser targets and inline repeaters.
+ * translatability, options, media and file roles, browser targets and inline
+ * repeaters.
  * A repeater is described with the same keys as a block, to any depth.
  */
 class BlockSchemaService
@@ -258,6 +259,38 @@ class BlockSchemaService
         return array_column($schema['media_roles'] ?? [], null, 'name');
     }
 
+    /**
+     * @param  array<string, mixed>|null  $schema
+     * @return array<string, array<string, mixed>>
+     */
+    public function fileRoles(?array $schema): array
+    {
+        return array_column($schema['file_roles'] ?? [], null, 'name');
+    }
+
+    /**
+     * Whether Twill stores a block's files for this role. It only does so for
+     * the roles in this one list, whatever the block's form says, and drops
+     * the others without a word.
+     */
+    public function savesFiles(string $role): bool
+    {
+        return in_array($role, (array) config('twill.block_editor.files', []), true);
+    }
+
+    /**
+     * Whether Twill stores a block's images for this role: one with a crop
+     * config. The same three places BlockRepository's hasRole() looks in.
+     */
+    public function savesImages(string $role): bool
+    {
+        $blockModel = twillModel('block');
+
+        return array_key_exists($role, TwillBlocks::getAllCropConfigs())
+            || array_key_exists($role, (new $blockModel)->getMediasParams())
+            || array_key_exists($role, (array) config('twill.settings.crops', []));
+    }
+
     protected function findDefinition(string $name): ?BlockDefinition
     {
         $this->syncDynamicRepeaters();
@@ -360,6 +393,7 @@ class BlockSchemaService
         $schema = [
             'fields' => [],
             'media_roles' => [],
+            'file_roles' => [],
             'browsers' => [],
             'repeaters' => [],
             // Nested block editors (a BlockEditor field inside this form):
@@ -464,12 +498,12 @@ class BlockSchemaService
                 return;
 
             case 'Files':
-                $schema['fields'][] = [
+                $schema['file_roles'][] = [
                     'name' => $name,
-                    'type' => 'file',
-                    'translatable' => false,
-                    'note' => 'File attachments cannot be set by the AI assistant — leave to a human editor.',
-                ];
+                    'max' => $properties['max'] ?? 1,
+                ] + ($this->savesFiles((string) $name) ? [] : [
+                    'note' => "Twill doesn't save files for this role until the site adds \"{$name}\" to twill.block_editor.files. Don't set it; tell the user.",
+                ]);
 
                 return;
 

@@ -85,10 +85,10 @@ it('describes a repeater like a block, also one inside a repeater', function () 
     $slides = listedBlock('fixture-slider')['repeaters'][0];
     $names = fn (array $entries) => array_column($entries, 'name');
 
-    expect($slides)->toHaveKeys(['key', 'label', 'fields', 'media_roles', 'browsers', 'repeaters', 'nested_editors'])
+    expect($slides)->toHaveKeys(['key', 'label', 'fields', 'media_roles', 'file_roles', 'browsers', 'repeaters', 'nested_editors'])
         ->and($slides['key'])->toBe('slides')
-        ->and($names($slides['fields']))->toBe(['caption', 'icon'])
-        ->and($slides['fields'][1]['note'])->toContain('cannot be set')
+        ->and($names($slides['fields']))->toBe(['caption'])
+        ->and($names($slides['file_roles']))->toBe(['icon'])
         ->and($names($slides['media_roles']))->toBe(['slide_image'])
         ->and($names($slides['browsers']))->toBe(['page']);
 

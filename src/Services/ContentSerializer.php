@@ -18,6 +18,13 @@ use Illuminate\Support\Str;
  */
 class ContentSerializer
 {
+    /**
+     * The custom texts of an image as Twill's admin stores them when nobody
+     * wrote any: null means the library's own text. Twill reads these keys
+     * without checking for them, so they are always all there.
+     */
+    public const EMPTY_METADATAS = ['altText' => null, 'caption' => null, 'video' => null];
+
     public function __construct(
         protected ModuleRegistry $registry,
         protected BlockSchemaService $blockSchema,
@@ -97,7 +104,7 @@ class ContentSerializer
     }
 
     /**
-     * @return array<string, array<int, array<string, mixed>>>
+     * @return array<string, array<int|string, array<mixed>>>
      */
     protected function serializeMedias(TwillModelContract $entry): array
     {
@@ -105,42 +112,117 @@ class ContentSerializer
             return [];
         }
 
-        return $this->mediasFromRelation($entry->medias);
+        // A file role with a crop config: see withoutStrayRows().
+        $fileRoles = array_diff($entry->filesParams ?? [], array_keys($entry->mediasParams ?? []));
+
+        return $this->mediasFromRelation(
+            $entry->medias->reject(fn ($media) => in_array($media->pivot->role, $fileRoles, true))
+        );
     }
 
     /**
-     * Shared pivot-to-payload mapping for entry and block medias. Crops are
-     * preserved so updates never lose manual crops made by editors.
+     * Shared pivot-to-payload mapping for entry and block medias: role => list
+     * of images, or role => locale => list on a site that sets its images per
+     * language (twill.media_library.translated_form_fields).
      *
-     * @return array<string, array<int, array<string, mixed>>>
+     * @return array<string, array<int|string, array<mixed>>>
      */
     protected function mediasFromRelation(Collection $medias): array
     {
-        $result = [];
+        $byRole = $medias->groupBy('pivot.role');
 
-        foreach ($medias->groupBy('pivot.role') as $role => $mediasByRole) {
-            foreach ($mediasByRole->groupBy('id') as $mediaId => $pivotRows) {
-                $crops = [];
-
-                foreach ($pivotRows as $row) {
-                    $crops[$row->pivot->crop] = [
-                        'name' => $row->pivot->ratio,
-                        'x' => $row->pivot->crop_x,
-                        'y' => $row->pivot->crop_y,
-                        'width' => $row->pivot->crop_w,
-                        'height' => $row->pivot->crop_h,
-                    ];
-                }
-
-                $result[$role][] = [
-                    'id' => (int) $mediaId,
-                    'alt_text' => $pivotRows->first()->alt_text,
-                    'crops' => $crops,
-                ];
-            }
+        if (! config('twill.media_library.translated_form_fields', false)) {
+            return $byRole->map(fn (Collection $rows) => $this->mediaItems($rows))->all();
         }
 
-        return $result;
+        return $byRole->map(
+            fn (Collection $rows) => $rows->groupBy('pivot.locale')->map(fn (Collection $perLocale) => $this->mediaItems($perLocale))->all()
+        )->all();
+    }
+
+    /**
+     * Twill stores an image as one row per crop. The crops and custom texts are
+     * returned with it, so updates never lose what an editor set by hand. An
+     * image used twice in one role has every crop twice: the second row of a
+     * crop belongs to the second image.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function mediaItems(Collection $rows): array
+    {
+        $items = [];
+        $seen = [];
+
+        foreach ($rows as $row) {
+            $pivot = $row->pivot;
+            $crop = (string) $pivot->crop;
+            $nth = $seen[$row->id][$pivot->locale][$crop] = ($seen[$row->id][$pivot->locale][$crop] ?? 0) + 1;
+
+            $items["{$row->id}#{$nth}"] ??= [
+                'id' => (int) $row->id,
+                'alt_text' => $row->alt_text,
+                'metadatas' => ((array) json_decode((string) $pivot->metadatas, true)) + self::EMPTY_METADATAS,
+                'crops' => [],
+            ];
+
+            $items["{$row->id}#{$nth}"]['crops'][$crop] ??= [
+                'name' => $pivot->ratio,
+                'x' => $pivot->crop_x,
+                'y' => $pivot->crop_y,
+                'width' => $pivot->crop_w,
+                'height' => $pivot->crop_h,
+            ];
+        }
+
+        return array_values($items);
+    }
+
+    /**
+     * Role => locale => files. Twill stores files per language on every site.
+     *
+     * @return array<string, array<string, array<int, array{id: int, filename: ?string}>>>
+     */
+    protected function filesFromRelation(Collection $files): array
+    {
+        return $files->groupBy('pivot.role')->map(
+            fn (Collection $rows) => $rows->groupBy('pivot.locale')->map(
+                fn (Collection $perLocale) => $perLocale->map(fn ($file) => [
+                    'id' => (int) $file->id,
+                    'filename' => $file->filename,
+                ])->values()->all()
+            )->all()
+        )->all();
+    }
+
+    /**
+     * A block's images and files, without the rows Twill adds by mistake. It
+     * reads both from one list, so a role that has a crop config AND is in
+     * twill.block_editor.files is stored twice: as an image and as a file, both
+     * with the same id. Only the block's form says which of the two it is; for
+     * a block without one, the image, whose crops and texts would be lost.
+     *
+     * @param  Closure(): (array<string, mixed>|null)  $schema
+     * @return array{0: Collection, 1: Collection}
+     */
+    protected function withoutStrayRows(object $block, Closure $schema): array
+    {
+        $medias = $block->medias;
+        $files = $block->files;
+
+        if ($medias->isEmpty() && $files->isEmpty()) {
+            return [$medias, $files];
+        }
+
+        $mediaRoles = $this->blockSchema->mediaRoles($schema());
+        $fileRoles = $this->blockSchema->fileRoles($schema());
+
+        return [
+            $medias->reject(fn ($media) => isset($fileRoles[$media->pivot->role]) && ! isset($mediaRoles[$media->pivot->role])),
+            $files->reject(fn ($file) => ! isset($fileRoles[$file->pivot->role]) && (
+                isset($mediaRoles[$file->pivot->role])
+                || $medias->contains(fn ($media) => $media->pivot->role === $file->pivot->role && (int) $media->id === (int) $file->id)
+            )),
+        ];
     }
 
     /**
@@ -200,7 +282,7 @@ class ContentSerializer
             return [];
         }
 
-        $allBlocks = $entry->blocks()->with('medias')->orderBy('position')->get();
+        $allBlocks = $entry->blocks()->with(['medias', 'files'])->orderBy('position')->get();
         $childrenByParent = $allBlocks->whereNotNull('parent_id')->groupBy('parent_id');
 
         $result = [];
@@ -229,7 +311,8 @@ class ContentSerializer
      */
     protected function serializeBlockNode(object $block, Collection $childrenByParent, ?Closure $parentSchema = null): array
     {
-        // Read only when a link needs it: describing a block runs its form.
+        // Read only when a link, image or file needs it: describing a block
+        // runs its form.
         $schema = fn (): ?array => $parentSchema !== null && $this->blockSchema->isRepeater($block->type)
             ? $this->blockSchema->repeaterSchemaFor($parentSchema(), (string) $block->child_key)
             : $this->blockSchema->describeBlock($block->type);
@@ -237,12 +320,14 @@ class ContentSerializer
         $content = (array) $block->content;
         $browsers = $this->serializeBlockBrowsers($block, $content, $schema);
         unset($content['browsers']);
+        [$medias, $files] = $this->withoutStrayRows($block, $schema);
 
         $node = [
             'id' => $block->id,
             'type' => $block->type,
             'content' => $content,
-            'medias' => $this->mediasFromRelation($block->medias),
+            'medias' => $this->mediasFromRelation($medias),
+            'files' => $this->filesFromRelation($files),
             'browsers' => $browsers,
             'children' => [],
         ];

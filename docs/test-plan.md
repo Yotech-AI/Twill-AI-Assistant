@@ -212,14 +212,15 @@ developer and quote the name exactly.
 2. Ask, word for word: *"What tools do you have available for our CMS?"*
 3. Count the tools it lists.
 
-**What you should see:** **eight** tools, roughly — list modules, get module schema, list
-blocks, search content, get content, search media, create content, update content.
+**What you should see:** **nine** tools, roughly — list modules, get module schema, list
+blocks, search content, get content, search media, search files, create content, update
+content.
 
-**If this site runs the SEO Suite** (`yotech-ai/twill-cms-seo-suite`), expect **eleven** —
-the same eight plus get SEO, analyze SEO text and update SEO. Ask a developer which of the
+**If this site runs the SEO Suite** (`yotech-ai/twill-cms-seo-suite`), expect **twelve** —
+the same nine plus get SEO, analyze SEO text and update SEO. Ask a developer which of the
 two numbers applies here before you start, so you are not counting against the wrong one.
 
-**✅ PASS if:** exactly eight, or exactly eleven on a site with the SEO Suite.
+**✅ PASS if:** exactly nine, or exactly twelve on a site with the SEO Suite.
 
 **❌ FAIL if:** fewer than the number you expected, or none. Note how many it listed.
 
@@ -586,7 +587,7 @@ For anything that failed, give a developer:
 5. Roughly what time it happened — this helps them find it in the logs
 
 A developer can run `php artisan mcp:doctor` on the server, which reports the endpoint,
-the signing keys, the OAuth discovery routes, whether all eight tools resolve, and every
+the signing keys, the OAuth discovery routes, whether all nine tools resolve, and every
 connector with its live token count and attribution. That quickly separates "the connector
 is set up wrong" from "something in the CMS is broken".
 
@@ -622,7 +623,7 @@ review, or existing content could be destroyed. That is not a "fix it next time"
 | 1.1 | Connector accepted (redirect URI correct) | | |
 | **1.2** | **Approval sits behind the CMS login** ⚠ | | |
 | 1.3 | Approval screen names the right connector | | |
-| 1.4 | Eight tools listed (eleven with the SEO Suite) | | |
+| 1.4 | Nine tools listed (twelve with the SEO Suite) | | |
 | 1.5 | Reads our content types | | |
 | 2.1 | Creates a draft in 3 languages | | |
 | 2.2 | Structure looks right | | |
@@ -654,7 +655,7 @@ The tester doesn't need this section.
 ```bash
 php artisan passport:keys        # once per environment; keys are gitignored
 php artisan migrate
-php artisan mcp:doctor           # endpoint, keys, discovery, 8 tools, connectors
+php artisan mcp:doctor           # endpoint, keys, discovery, 9 tools, connectors
 php artisan mcp:client-create "Claude Cowork"
 php artisan test tests/Feature/Mcp
 ```
