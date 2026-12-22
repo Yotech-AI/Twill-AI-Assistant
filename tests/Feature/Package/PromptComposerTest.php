@@ -3,6 +3,8 @@
 use TwillAi\Services\PromptComposer;
 use TwillAi\Tests\Fixtures\Models\PlainArticle;
 use TwillAi\Tests\Fixtures\Repositories\ArticleRepository;
+use TwillAi\Tools\CreateContent;
+use TwillAi\Tools\ListBlocks;
 
 /**
  * The prompts used to hardcode pomofit's own module and block names. Generating
@@ -113,4 +115,12 @@ it('generates MCP instructions describing the host CMS, not the one this came fr
         ->toContain('multilingual')
         ->not->toContain('pomofit')
         ->not->toContain('NIE');
+});
+
+it('tells the model about options and what a repeater item takes', function () {
+    expect(preg_replace('/\s+/', ' ', app(PromptComposer::class)->mcpInstructions()))
+        ->toContain('A repeater item takes its own "medias" and "browsers"')
+        ->toContain('A field that lists "options" takes only one of those values')
+        ->and((string) app(ListBlocks::class)->description())->toContain('"options" are its only valid values')
+        ->and((string) app(CreateContent::class)->description())->toContain('An item also takes its own "medias" and "browsers"');
 });

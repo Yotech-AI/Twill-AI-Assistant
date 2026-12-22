@@ -6,7 +6,11 @@ use A17\Twill\Facades\TwillBlocks;
 use Illuminate\Support\ServiceProvider;
 use TwillAi\Tests\Fixtures\Blocks\FixtureBanner;
 use TwillAi\Tests\Fixtures\Blocks\FixtureFaq;
+use TwillAi\Tests\Fixtures\Blocks\FixtureGallery;
+use TwillAi\Tests\Fixtures\Blocks\FixtureOptions;
 use TwillAi\Tests\Fixtures\Blocks\FixtureSection;
+use TwillAi\Tests\Fixtures\Blocks\FixtureSlider;
+use TwillAi\Tests\Fixtures\Blocks\FixtureStack;
 use TwillAi\Tests\Fixtures\Blocks\FixtureText;
 
 /**
@@ -28,6 +32,10 @@ class FixtureServiceProvider extends ServiceProvider
         FixtureFaq::class,
         FixtureSection::class,
         FixtureBanner::class,
+        FixtureSlider::class,
+        FixtureGallery::class,
+        FixtureStack::class,
+        FixtureOptions::class,
     ];
 
     public function register(): void
