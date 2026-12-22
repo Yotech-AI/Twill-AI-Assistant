@@ -147,6 +147,7 @@ These are enforced in `PayloadBuilder` and the tool list, not in config, and no 
 - **No deletion.** No delete tool exists in either the chat agent or the MCP server.
 - **Registry-bound.** Only registered modules, and only the operations listed for each.
 - **Field whitelist.** Non-translated columns not in `extra_fields` are stripped from agent payloads.
+- **Files are picked, never uploaded.** `search_files` and `search_media` only read Twill's libraries, and a payload can only name ids that are already there. No tool puts a file in the file library. The one way to add an image is the admin chat, with an image the editor attached to it; the MCP connector has no such tool.
 
 `allow_updating_published` only controls whether the agent may edit an entry a human already published; it still cannot alter its publish state. It ships as `null` — see [SEO Suite integration](#seo-suite-integration-optional) — and `false` pins it closed.
 
@@ -156,7 +157,35 @@ These are enforced in `PayloadBuilder` and the tool list, not in config, and no 
 
 - **Translated fields are merged per locale.** A locale the payload leaves out keeps its text, so an update with only `en` leaves `nl` and `de` as they are. A locale sent as `""` or `null` is cleared.
 - **Blocks are rebuilt per editor**, from the full list sent for it. A block sent with the `id` that `get_content` gave it keeps the locales it leaves out, the same way, and so do its children. A block without an id is new, so send every locale for it. Ids change with every update, so read the entry again before the next one: an id an earlier update replaced is refused, rather than its locales dropped.
+- **A block keeps its images, files and links.** For a block sent with its `id`, a `medias`, `files` or `browsers` that the payload leaves out stays as it is, and so does one role, one browser or one language left out of it. An empty list clears what it stands for: `"files": {"icon": []}` removes only the icon. `children` is always the full list, so a child that isn't in it is removed.
+- **Images keep their crops and custom texts.** An image that is already in a role keeps both when only its id is sent. `{"id": 55, "metadatas": {"altText": "..."}}` changes one text and keeps the others; `null` goes back to the media library's text.
+- **An entry's own files are never touched.** Files can be set on blocks only; a `Files` field on the entry itself is for a human.
 - **Which languages are active stays as it is.** Switching a language on is publishing, so `locales` in an update payload is ignored.
+
+### Files and images in blocks
+
+`list_blocks` names a block's image fields under `media_roles` and its file fields (an SVG icon, a PDF) under `file_roles`, for repeaters too. A block or repeater item takes them next to its `content`, with ids from `search_media` and `search_files`:
+
+```json
+{
+  "content": {"title": {"en": "Fast", "nl": "Snel"}},
+  "medias": {"photo": [55]},
+  "files": {"icon": {"en": [12], "nl": [13]}}
+}
+```
+
+- **Files are stored per language.** A plain list, `"icon": [12]`, is stored under the app's default locale (`app.locale`) and replaces the whole role.
+- **Images are per language only on a site with `twill.media_library.translated_form_fields` on.** They then take the same two forms, in blocks and on the entry itself. With the setting off an image is the same in every language, and an object per language is refused.
+- **Every `Files` field in a block needs its role in `twill.block_editor.files`.** That is Twill's own rule: it saves no file for a role that isn't listed there, in the admin either. `list_blocks` adds a note to such a role, and a payload that sets it is refused.
+
+```php
+// config/twill.php
+'block_editor' => [
+    'files' => ['icon'],
+],
+```
+
+- **Don't give a file role a crop config.** With `translated_form_fields` on, Twill then also stores the file's id as an image, which fails when no image has that id. Remove the role from the block's `getCrops()`.
 
 ## The Plugins page
 
